@@ -213,7 +213,7 @@ async def do_main():
     
 def main():
 
-    asyncio.get_event_loop().run_until_complete(do_main())
+    asyncio.run(do_main())
     
 
 if __name__ == '__main__':
