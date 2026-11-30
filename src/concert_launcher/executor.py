@@ -716,7 +716,7 @@ async def watch(process: str, cfg: Dict, printer_coro_factory=default_get_printe
     await e.connect()
 
     await remote.watch_process(e.ssh, 
-                        f'tail -f -n {num_lines} /tmp/{process}.stdout', 
+                        f'touch /tmp/{process}.stdout && tail -f -n {num_lines} /tmp/{process}.stdout', 
                         stdout_coro=printer_coro_factory(process))
     
     
