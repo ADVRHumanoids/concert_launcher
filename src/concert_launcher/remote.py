@@ -1,4 +1,5 @@
 import logging
+import os
 import shutil
 from . import config
 import asyncssh, asyncio
@@ -11,7 +12,7 @@ async def putfile(remote: asyncssh.SSHClientConnection,
                   remote_path: str):
     
     if remote is None:
-        shutil.copy(local_path, remote_path)
+        shutil.copy(local_path, os.path.expanduser(remote_path))
     else:
         await run_cmd(None, f'scp {local_path} {remote._username}@{remote._host}:{remote_path}', 
                       interactive=False, throw_on_failure=True)
@@ -92,7 +93,7 @@ async def watch_process(remote: asyncssh.SSHClientConnection,
         await stdout_coro(l)
 
 
-async def tmux_ls(remote: asyncssh.SSHClientConnection, session: str):
+async def tmux_ls(remote: asyncssh.SSHClientConnection, session: str, logs_dir='/tmp'):
     
     list_w_cmd = "tmux list-w -t %s -F '#{session_name} #{window_name} #{pane_pid} #{pane_dead} #{pane_dead_status}'" % session
     
@@ -124,8 +125,8 @@ async def tmux_ls(remote: asyncssh.SSHClientConnection, session: str):
             'pid': int(pid),
             'dead': int(dead) == 1,
             'exitstatus': int(dead_status),
-            'run_pending': (await run_cmd(remote, f'ls /tmp/{wname}.STARTING', throw_on_failure=False))[0] == 0,
-            'kill_pending': (await run_cmd(remote, f'ls /tmp/{wname}.KILLING', throw_on_failure=False))[0] == 0,
+            'run_pending': (await run_cmd(remote, f'ls {logs_dir}/{wname}.STARTING', throw_on_failure=False))[0] == 0,
+            'kill_pending': (await run_cmd(remote, f'ls {logs_dir}/{wname}.KILLING', throw_on_failure=False))[0] == 0,
         }
 
     logger.info(f'tmux ls returns: {ret}')
@@ -157,13 +158,13 @@ async def tmux_has_session(remote: asyncssh.SSHClientConnection, session: str, w
         raise RuntimeError(err_msg)
 
 
-async def tmux_session_alive(remote: asyncssh.SSHClientConnection, session: str, window: str):
+async def tmux_session_alive(remote: asyncssh.SSHClientConnection, session: str, window: str, logs_dir='/tmp'):
 
     if not await tmux_has_session(remote, session, window):
 
         return False
 
-    lsdict = await tmux_ls(remote, session)
+    lsdict = await tmux_ls(remote, session, logs_dir)
 
     return window in lsdict.keys() and not lsdict[window]['dead']
 
@@ -171,31 +172,37 @@ async def tmux_session_alive(remote: asyncssh.SSHClientConnection, session: str,
 
 tmux_spawn_new_session_lock = asyncio.Lock()
 
-async def tmux_spawn_new_session(remote: asyncssh.SSHClientConnection, session: str, window: str, cmd: str):
+async def tmux_spawn_new_session(remote: asyncssh.SSHClientConnection, session: str, window: str, cmd: str,
+                                 scripts_dir='/tmp', logs_dir='/tmp'):
 
     async with tmux_spawn_new_session_lock:
         logger.debug(f'>>>>>>>>>>> BEGIN _tmux_spawn_new_session {session}:{window}')
-        ret = await _tmux_spawn_new_session(remote, session, window, cmd)
+        ret = await _tmux_spawn_new_session(remote, session, window, cmd, scripts_dir, logs_dir)
         logger.debug(f'<<<<<<<<<<< END   _tmux_spawn_new_session {session}:{window}')
         return ret
 
 
-async def _tmux_spawn_new_session(remote: asyncssh.SSHClientConnection, session: str, window: str, cmd: str):
+async def _tmux_spawn_new_session(remote: asyncssh.SSHClientConnection, session: str, window: str, cmd: str,
+                                  scripts_dir, logs_dir):
 
-    lsdict = await tmux_ls(remote, session)
+    lsdict = await tmux_ls(remote, session, logs_dir)
+
+    # per-process session grouped with the main one (same windows, own current window), used
+    # by the monitoring session; prefixed so that it MUST NOT clash with other launchers' sessions
+    proc_session = f'{session}_{window}'
 
     if len(lsdict) == 0:
         
         cmds = [
-            f"tmux new-session -d -s {session} -n {window} /tmp/concert_launcher_wrapper.bash {window} '{cmd}'",
-            f"tmux new-session -d -t {session} -s {window}",
+            f"tmux new-session -d -s {session} -n {window} {scripts_dir}/concert_launcher_wrapper.bash {window} '{cmd}' {logs_dir}",
+            f"tmux new-session -d -t {session} -s {proc_session}",
             f"tmux set -t {session} aggressive-resize on",
             f"tmux set -t {session} mouse on",
             f"tmux set -t {session} remain-on-exit on",
             f"tmux set -t {session} history-limit 10000",
-            f"tmux set -t {window} mouse on",
-            f"tmux set -t {window} remain-on-exit on",
-            f"tmux set -t {window} history-limit 10000",
+            f"tmux set -t {proc_session} mouse on",
+            f"tmux set -t {proc_session} remain-on-exit on",
+            f"tmux set -t {proc_session} history-limit 10000",
         ]
         
         cmd_union = ' && '.join(cmds)
@@ -205,12 +212,12 @@ async def _tmux_spawn_new_session(remote: asyncssh.SSHClientConnection, session:
     elif window not in lsdict.keys():
         
         cmds = [
-            f"tmux new-session -d -t {session} -s {window}",
-            f"tmux set -t {window} mouse on",
-            f"tmux set -t {window} remain-on-exit on",
-            f"tmux set -t {window} history-limit 10000",
-            f"tmux new-window -d -a -t {window} -n {window} /tmp/concert_launcher_wrapper.bash {window} '{cmd}'",
-            f"tmux set -t {window} aggressive-resize on",
+            f"tmux new-session -d -t {session} -s {proc_session}",
+            f"tmux set -t {proc_session} mouse on",
+            f"tmux set -t {proc_session} remain-on-exit on",
+            f"tmux set -t {proc_session} history-limit 10000",
+            f"tmux new-window -d -a -t {proc_session} -n {window} {scripts_dir}/concert_launcher_wrapper.bash {window} '{cmd}' {logs_dir}",
+            f"tmux set -t {proc_session} aggressive-resize on",
         ]
 
         cmd_union = ' && '.join(cmds)
@@ -220,7 +227,7 @@ async def _tmux_spawn_new_session(remote: asyncssh.SSHClientConnection, session:
     elif lsdict[window]['dead']:
 
         await run_cmd(remote, 
-                f"tmux respawn-window -t {session}:{window} /tmp/concert_launcher_wrapper.bash {window} '{cmd}'") 
+                f"tmux respawn-window -t {session}:{window} {scripts_dir}/concert_launcher_wrapper.bash {window} '{cmd}' {logs_dir}") 
 
     else:
 

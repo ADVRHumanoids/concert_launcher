@@ -82,7 +82,8 @@ async def _create_monitoring_session_non_reentrant(e: ConfigParser, process: str
         return
 
     # define monitoring command (connect ssh -> wait for session -> attach)
-    cmd = f"while ! tmux has-session -t {process}:{process}; do echo waiting for session {process} to exist..; sleep 1; done; unset TMUX; tmux a -t {process}:{process}"
+    proc_session = f'{e.session}_{process}'  # per-process session, see remote._tmux_spawn_new_session
+    cmd = f"while ! tmux has-session -t {proc_session}:{process}; do echo waiting for session {proc_session} to exist..; sleep 1; done; unset TMUX; tmux a -t {proc_session}:{process}"
     
     if e.machine is not None:
         cmd = f"ssh {e.machine} -tt '{cmd}'"

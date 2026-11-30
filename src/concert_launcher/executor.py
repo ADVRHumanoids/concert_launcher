@@ -1,5 +1,6 @@
 from typing import List, Dict
 import os
+import hashlib
 import logging
 import time
 from concert_launcher import print_utils, config, remote
@@ -93,6 +94,10 @@ class ConfigParser:
         
         # session name for this proc (used to group procs into tmux sessions)
         self.session = pfield.get('session', cfg['context']['session'])
+
+        # remote dirs for the launcher scripts, and for the process output and marker files
+        self.scripts_dir = cfg['context'].get('scripts_dir', '/tmp')
+        self.logs_dir = cfg['context'].get('logs_dir', '/tmp')
         
         # list of dependencies
         self.deps = pfield.get('depends', [])
@@ -209,22 +214,18 @@ class ConfigParser:
             "concert_launcher_print_ps_tree.py"
         ]
         
-        has_resource_files = True 
-        
-        for rf in resource_files:
-            logging.info(f'looking up /tmp/{rf} in {user}@{host}')
-            ret, _, _, = await remote.run_cmd(self.ssh, f'ls /tmp/{rf}', throw_on_failure=False)
-            if ret != 0:
-                logging.info(f'looking up /tmp/{rf} in {user}@{host} -> NOT FOUND')
-                has_resource_files = False 
-                break
+        await remote.run_cmd(self.ssh, f'mkdir -p {self.scripts_dir} {self.logs_dir}')
 
-        # copy needed files to remote
-        if not has_resource_files:
-            logging.info('uploading resources')
-            await remote.putfile(self.ssh, os.path.dirname(__file__) + "/resources/concert_launcher_wrapper.bash", '/tmp')
-            await remote.putfile(self.ssh, os.path.dirname(__file__) + "/resources/concert_launcher_print_ps_tree.py", '/tmp')
-            logging.info('uploading resources DONE')
+        # upload a resource when missing or different: a stale copy MUST NOT be used
+        for rf in resource_files:
+            local_path = os.path.join(os.path.dirname(__file__), 'resources', rf)
+            with open(local_path, 'rb') as f:
+                local_md5 = hashlib.md5(f.read()).hexdigest()
+            ret, stdout, _ = await remote.run_cmd(self.ssh, f'md5sum {self.scripts_dir}/{rf}', throw_on_failure=False)
+            if ret == 0 and stdout.split()[0] == local_md5:
+                continue
+            logging.info(f'uploading {rf} to {self.scripts_dir} in {user}@{host}')
+            await remote.putfile(self.ssh, local_path, self.scripts_dir)
 
 
 async def execute_process(process, cfg, params={}, variants=[], notify_event=None, level=0):
@@ -241,7 +242,7 @@ async def execute_process(process, cfg, params={}, variants=[], notify_event=Non
             run_completed_proc_cond.notify_all()
         
         # remove marker file
-        await remote.run_cmd(ssh, f'rm -f /tmp/{process}.STARTING')
+        await remote.run_cmd(ssh, f'rm -f {e.logs_dir}/{process}.STARTING')
     
     # actual execution
     try:
@@ -301,7 +302,7 @@ async def _execute_process(process: str,
 
     # create marker file
     # note: this will be removed by the caller function (finally block)
-    await remote.run_cmd(ssh, f'touch /tmp/{process}.STARTING')
+    await remote.run_cmd(ssh, f'touch {e.logs_dir}/{process}.STARTING')
 
     # process dependencies
     dep_coro_list = []
@@ -343,7 +344,7 @@ async def _execute_process(process: str,
     e.parse_cmd(params, variants)
         
     # check already running
-    session_exists = await remote.tmux_session_alive(ssh, e.session, process)
+    session_exists = await remote.tmux_session_alive(ssh, e.session, process, e.logs_dir)
     
     if session_exists:
         await e.print(f'exists')
@@ -353,7 +354,7 @@ async def _execute_process(process: str,
         
             
         # run
-        await remote.tmux_spawn_new_session(ssh, e.session, process, e.cmd)
+        await remote.tmux_spawn_new_session(ssh, e.session, process, e.cmd, e.scripts_dir, e.logs_dir)
         await e.print('..done')
 
     # ready check
@@ -368,7 +369,7 @@ async def _execute_process(process: str,
 
             retcode, _, _ = await remote.run_cmd(ssh, e.ready_check, interactive=False, throw_on_failure=False)
 
-            if not await remote.tmux_session_alive(ssh, e.session, process):
+            if not await remote.tmux_session_alive(ssh, e.session, process, e.logs_dir):
                 raise RuntimeError(f'process {e.session}:{process} no longer exists')
             
             if retcode == 0:
@@ -411,7 +412,7 @@ async def kill(process, cfg, level=0, graceful=True, notify_event=None):
             kill_completed_proc_cond.notify_all()
         
         # remove marker file
-        await remote.run_cmd(e.ssh, f'rm -f /tmp/{process}.KILLING')
+        await remote.run_cmd(e.ssh, f'rm -f {e.logs_dir}/{process}.KILLING')
 
 
 async def _kill(process, 
@@ -468,7 +469,7 @@ async def _kill(process,
     kill_pending_proc.add(process)
 
     # create marker file
-    await remote.run_cmd(e.ssh, f'touch /tmp/{process}.KILLING')
+    await remote.run_cmd(e.ssh, f'touch {e.logs_dir}/{process}.KILLING')
         
     # look up dependant processes
     proc_coro_list = []
@@ -510,7 +511,7 @@ async def _kill(process,
         return True
 
     # get list of running windows
-    lsdict = await remote.tmux_ls(e.ssh, e.session)
+    lsdict = await remote.tmux_ls(e.ssh, e.session, e.logs_dir)
 
     # check if already dead or not running
     if process not in lsdict.keys():
@@ -541,7 +542,7 @@ async def _kill(process,
     attempts = 0
 
     # wait for exit, possibly escalate to CTRL+\
-    while await remote.tmux_session_alive(e.ssh, e.session, process):
+    while await remote.tmux_session_alive(e.ssh, e.session, process, e.logs_dir):
         await e.print('waiting for exit..')
         await asyncio.sleep(1)
         attempts += 1
@@ -573,7 +574,7 @@ async def status(process, cfg, print_to_stdout=True):
             continue 
         
         try:
-            lsdict = await remote.tmux_ls(e.ssh, e.session)
+            lsdict = await remote.tmux_ls(e.ssh, e.session, e.logs_dir)
         except asyncssh.ChannelOpenError as ex:
             logging.error(f'ERROR {e.machine} {ex}')
             continue
@@ -625,7 +626,7 @@ async def pstree(process, cfg, level=0):
         ssh = e.ssh
 
         # get list of running windows
-        lsdict = await remote.tmux_ls(ssh, e.session)
+        lsdict = await remote.tmux_ls(ssh, e.session, e.logs_dir)
 
         status_dict[e.session] = lsdict
 
@@ -660,7 +661,7 @@ async def _pstree(e: ConfigParser, pid):
     # get process tree
     _, stdout, _ = await remote.run_cmd(
                     e.ssh,
-                    f'python3 /tmp/concert_launcher_print_ps_tree.py {pid}')
+                    f'python3 {e.scripts_dir}/concert_launcher_print_ps_tree.py {pid}')
     
     async def printer():
         await e.print('process tree: ')
@@ -701,7 +702,7 @@ async def watch(process: str, cfg: Dict, printer_coro_factory=default_get_printe
                 continue 
 
             watch_coro = remote.watch_process(e.ssh, 
-                                              f'touch /tmp/{process}.stdout && tail -f -n {num_lines} /tmp/{process}.stdout', 
+                                              f'touch {e.logs_dir}/{process}.stdout && tail -f -n {num_lines} {e.logs_dir}/{process}.stdout', 
                                               stdout_coro=printer_coro_factory(process))
 
             tasks.append(watch_coro)
@@ -716,7 +717,7 @@ async def watch(process: str, cfg: Dict, printer_coro_factory=default_get_printe
     await e.connect()
 
     await remote.watch_process(e.ssh, 
-                        f'touch /tmp/{process}.stdout && tail -f -n {num_lines} /tmp/{process}.stdout', 
+                        f'touch {e.logs_dir}/{process}.stdout && tail -f -n {num_lines} {e.logs_dir}/{process}.stdout', 
                         stdout_coro=printer_coro_factory(process))
     
     
@@ -733,7 +734,7 @@ async def wait_process(process, cfg, timeout=0):
     
     async def poll_status():
         while True:
-            lsdict = await remote.tmux_ls(e.ssh, e.session)
+            lsdict = await remote.tmux_ls(e.ssh, e.session, e.logs_dir)
             proc_info = lsdict[process]
             if proc_info['dead']:
                 exit(proc_info['exitstatus'])

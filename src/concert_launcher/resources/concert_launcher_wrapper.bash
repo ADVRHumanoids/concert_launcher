@@ -2,6 +2,7 @@
 
 NAME=$1
 CMD=$2
+LOGS_DIR=${3:-/tmp}  # process output and marker files
 
 if ! command -v ts &> /dev/null
 then
@@ -10,7 +11,7 @@ else
     CMD="$CMD 2>&1 | ts '[%H:%M:%.S]'"
 fi
 
-STDOUT_FILE=/tmp/$NAME.stdout
+STDOUT_FILE=$LOGS_DIR/$NAME.stdout
 
 echo "starting process $NAME ($CMD)" >> $STDOUT_FILE
 
@@ -24,7 +25,7 @@ echo "process exited with code $RET" >> $STDOUT_FILE
 
 sleep 1
 
-rm /tmp/$NAME.STARTING || true
-rm /tmp/$NAME.KILLING || true
+rm $LOGS_DIR/$NAME.STARTING || true
+rm $LOGS_DIR/$NAME.KILLING || true
 
 exit $RET

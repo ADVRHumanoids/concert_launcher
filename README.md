@@ -70,6 +70,8 @@ The Concert Launcher uses a flexible YAML configuration format. Here's an exampl
 ```yaml
 context:
   session: my_session       # Default tmux session name for process grouping
+  scripts_dir: /tmp         # Optional: dir for the launcher scripts on each machine (default /tmp)
+  logs_dir: /tmp            # Optional: dir for the process output and marker files on each machine (default /tmp)
   params:                   # Global parameters accessible via {param_name} substitution
     hw_type: default_type   # Example parameter used in commands
   .defines:                 # YAML Anchors for reusable aliases
