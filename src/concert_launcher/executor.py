@@ -169,20 +169,27 @@ class ConfigParser:
         
         async with connection_map_lock:
 
-            # connect to remote
-            if self.machine is not None and self.machine not in connection_map.keys():
-                await self.print(f'opening ssh connection to remote {self.machine}')
-                self.ssh = await self._connect()
-                await self._upload_resources()
-                connection_map[self.machine] = self.ssh 
-                return self.ssh is not None
-            elif self.machine is not None:
-                self.ssh = connection_map[self.machine]
-                return self.ssh is not None
-            else:
-                self.ssh = None 
+            if self.machine is None:
+                self.ssh = None
                 await self._upload_resources()
                 return True
+
+            # a failed or closed connection is opened again: the remote may have been
+            # unreachable (still booting) or rebooted since
+            conn = connection_map.get(self.machine)
+            if conn is None or conn.is_closed():
+                connection_map.pop(self.machine, None)
+                await self.print(f'opening ssh connection to remote {self.machine}')
+                conn = await self._connect()
+                if conn is None:
+                    self.ssh = None
+                    return False
+                self.ssh = conn
+                await self._upload_resources()
+                connection_map[self.machine] = conn
+
+            self.ssh = conn
+            return True
 
 
     async def _connect(self):
@@ -192,7 +199,12 @@ class ConfigParser:
 
         try:
             logger.info(f'waiting for ssh connection to {self.machine}')
-            conn = await asyncssh.connect(host=host, username=user, request_pty='force')
+            # keepalive: a remote that reboots under an idle connection (e.g. tail -f) is
+            # detected and the connection closed; connect_timeout bounds the time the
+            # connection lock is held for an unreachable remote
+            conn = await asyncssh.connect(host=host, username=user, request_pty='force',
+                                          keepalive_interval=5, keepalive_count_max=3,
+                                          connect_timeout=10)
             logger.info(f'created ssh connection to {self.machine}')
         except asyncssh.ChannelOpenError as ex:
             logging.error(f'asyncssh.ChannelOpenError: failed to connect to {self.machine} ({ex.reason})')
@@ -248,7 +260,8 @@ async def execute_process(process, cfg, params={}, variants=[], notify_event=Non
     try:
 
         # connect ssh
-        await e.connect()    
+        if not await e.connect():
+            raise RuntimeError(f'failed to connect to {e.machine}')
 
         # shorthand
         ssh = e.ssh
@@ -395,7 +408,8 @@ async def kill(process, cfg, level=0, graceful=True, notify_event=None):
     try:
 
         # parse config and connect ssh
-        await e.connect()
+        if not await e.connect():
+            raise RuntimeError(f'failed to connect to {e.machine}')
 
         # actual execution
         return await _kill(process, cfg, e, level, graceful, notify_event)
@@ -620,8 +634,9 @@ async def pstree(process, cfg, level=0):
             continue
 
         e = ConfigParser(process=process, cfg=cfg, level=0)
-        
-        await e.connect()
+
+        if not await e.connect():
+            continue
 
         ssh = e.ssh
 
@@ -714,9 +729,11 @@ async def watch(process: str, cfg: Dict, printer_coro_factory=default_get_printe
 
     e = ConfigParser(process, cfg, level=0)
 
-    await e.connect()
+    # without a connection e.ssh is None, and the tail would run on the local host
+    if not await e.connect():
+        raise RuntimeError(f'failed to connect to {e.machine}')
 
-    await remote.watch_process(e.ssh, 
+    await remote.watch_process(e.ssh,
                         f'touch {e.logs_dir}/{process}.stdout && tail -f -n {num_lines} {e.logs_dir}/{process}.stdout', 
                         stdout_coro=printer_coro_factory(process))
     
