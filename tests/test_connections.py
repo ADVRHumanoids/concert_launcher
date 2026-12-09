@@ -25,6 +25,14 @@ class FakeConnection:
         self.wait_calls += 1
 
 
+# options always passed to asyncssh.connect
+SSH_DEFAULTS = {
+    "connect_timeout": 3,
+    "keepalive_interval": 5,
+    "keepalive_count_max": 3,
+}
+
+
 class ConnectionManagerTests(unittest.TestCase):
     def run_async(self, coroutine):
         loop = asyncio.new_event_loop()
@@ -55,7 +63,7 @@ class ConnectionManagerTests(unittest.TestCase):
             self.assertEqual(len(attempts), 2)
             self.assertEqual(
                 attempts[-1],
-                {"host": "10.0.0.2", "username": "robot"},
+                {"host": "10.0.0.2", "username": "robot", **SSH_DEFAULTS},
             )
 
         self.run_async(scenario())
@@ -74,7 +82,7 @@ class ConnectionManagerTests(unittest.TestCase):
             self.assertIs(await manager.get("robot@127.0.0.1:2222"), connection)
             self.assertEqual(
                 attempts[-1],
-                {"host": "127.0.0.1", "username": "robot", "port": 2222},
+                {"host": "127.0.0.1", "username": "robot", "port": 2222, **SSH_DEFAULTS},
             )
 
         self.run_async(scenario())
@@ -114,6 +122,7 @@ class ConnectionManagerTests(unittest.TestCase):
                 {
                     "host": "127.0.0.1",
                     "username": "robot",
+                    **SSH_DEFAULTS,
                     "port": 2222,
                     "client_keys": ["/tmp/lab_key"],
                     "known_hosts": "/tmp/lab_known_hosts",

@@ -74,7 +74,7 @@ async def _execute_one(
     # Ownership is checked before creating marker files or altering tmux. A
     # same-name foreign window must fail safely without any launcher side effect.
     if config.persistent:
-        windows = await tmux.list_windows(config.ssh, config.session)
+        windows = await tmux.list_windows(config.ssh, config.session, config.logs_dir)
         existing = windows.get(process)
         if existing is not None:
             tmux.require_managed_window(config.session, process, existing)
@@ -83,7 +83,7 @@ async def _execute_one(
     try:
         # Status uses this marker to distinguish STARTING from a normal running
         # pane. It is removed in ``finally`` even if dependency startup fails.
-        await remote.run_cmd(config.ssh, "touch /tmp/{}.STARTING".format(process))
+        await remote.run_cmd(config.ssh, "touch {}/{}.STARTING".format(config.logs_dir, process))
         marker_created = True
 
         # Dependencies are scheduled concurrently, but this node does not start
@@ -105,12 +105,21 @@ async def _execute_one(
 
         # Existing live managed windows make start idempotent. Dead managed
         # windows are respawned by the tmux layer with ownership preserved.
-        if await tmux.window_alive(config.ssh, config.session, process):
+        if await tmux.window_alive(
+            config.ssh, config.session, process, config.logs_dir
+        ):
             await config.print("already running")
         else:
             await config.notify_state("Starting")
             await config.print("starting")
-            await tmux.spawn_window(config.ssh, config.session, process, command)
+            await tmux.spawn_window(
+                config.ssh,
+                config.session,
+                process,
+                command,
+                config.scripts_dir,
+                config.logs_dir,
+            )
 
         # Readiness is part of successful startup, not a separate background
         # activity: callers return only after the configured check succeeds.
@@ -123,7 +132,7 @@ async def _execute_one(
             try:
                 await remote.run_cmd(
                     config.ssh,
-                    "rm -f /tmp/{}.STARTING".format(process),
+                    "rm -f {}/{}.STARTING".format(config.logs_dir, process),
                     throw_on_failure=False,
                 )
             except Exception:
@@ -168,7 +177,9 @@ async def _wait_until_ready(config, process):
         logger.info("readiness check returned {}".format(returncode))
         logger.info("readiness check stdout: {}".format(_stdout))
         logger.info("readiness check stderr: {}".format(_stderr))
-        if not await tmux.window_alive(config.ssh, config.session, process):
+        if not await tmux.window_alive(
+            config.ssh, config.session, process, config.logs_dir
+        ):
             raise ProcessError(
                 "process {}:{} exited before becoming ready".format(
                     config.session, process

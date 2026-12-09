@@ -15,6 +15,13 @@ from .errors import ConfigurationError, RemoteConnectionError
 
 logger = logging.getLogger(__name__)
 
+# Seconds allowed for opening an SSH connection.
+CONNECT_TIMEOUT = 3
+
+# SSH keepalive: probe after this many idle seconds, give up after N misses.
+KEEPALIVE_INTERVAL = 5
+KEEPALIVE_COUNT_MAX = 3
+
 
 class ConnectionManager:
     """Cache healthy SSH connections and make failures explicit.
@@ -26,17 +33,22 @@ class ConnectionManager:
     def __init__(self, connect=None):
         self._connect = connect or asyncssh.connect
         self._connections = {}
-        self._lock = None
+        self._locks = {}
         self._lock_loop = None
 
     # Serialize cache changes so concurrent graph nodes do not open duplicate
     # connections to the same machine.
-    def _get_lock(self):
+    def _get_lock(self, machine):
+        # One lock per machine: a slow or dead machine must never make callers
+        # of a healthy one wait while its connection attempt is in progress.
         loop = asyncio.get_event_loop()
-        if self._lock is None or self._lock_loop is not loop:
-            self._lock = asyncio.Lock()
+        if self._lock_loop is not loop:
+            self._locks = {}
             self._lock_loop = loop
-        return self._lock
+        lock = self._locks.get(machine)
+        if lock is None:
+            lock = self._locks[machine] = asyncio.Lock()
+        return lock
 
     # Machine validation belongs here because every remote operation flows
     # through this manager before an AsyncSSH connection is created.
@@ -75,7 +87,15 @@ class ConnectionManager:
 
     @staticmethod
     def _connect_options():
-        options = {}
+        # Bound the TCP/SSH handshake: an unreachable host must fail quickly.
+        options = {
+            "connect_timeout": CONNECT_TIMEOUT,
+            # A remote which vanishes under an idle connection (e.g. a ``tail -f``
+            # on a rebooted robot) is detected within ~15 s and the connection
+            # closed, so it is not reused as if it were healthy.
+            "keepalive_interval": KEEPALIVE_INTERVAL,
+            "keepalive_count_max": KEEPALIVE_COUNT_MAX,
+        }
         key_path = os.environ.get("CONCERT_LAUNCHER_SSH_KEY")
         known_hosts = os.environ.get("CONCERT_LAUNCHER_KNOWN_HOSTS")
         if key_path:
@@ -103,7 +123,7 @@ class ConnectionManager:
         if machine in (None, "local"):
             return None
 
-        async with self._get_lock():
+        async with self._get_lock(machine):
             # Fast path: reuse a cached connection only after confirming that
             # its transport is still open.
             cached = self._connections.get(machine)
@@ -151,8 +171,10 @@ class ConnectionManager:
         """Remove and close a cached connection after a transport failure."""
         if machine in (None, "local"):
             return
-        async with self._get_lock():
-            connection = self._connections.pop(machine, None)
+        # Deliberately not under the machine lock: that is held for the whole
+        # duration of a connection attempt, and invalidating a dead machine must
+        # not wait for those. Removing a cache entry is atomic in the event loop.
+        connection = self._connections.pop(machine, None)
         if connection is not None:
             await self._close_connection(connection)
 
@@ -163,9 +185,8 @@ class ConnectionManager:
 
     async def close_all(self):
         """Close every cached transport during launcher shutdown."""
-        async with self._get_lock():
-            connections = list(self._connections.values())
-            self._connections.clear()
+        connections = list(self._connections.values())
+        self._connections.clear()
         for connection in connections:
             await self._close_connection(connection)
 

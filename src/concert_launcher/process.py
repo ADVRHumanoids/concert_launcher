@@ -93,6 +93,11 @@ class ConfigParser:
         self.ready_check = self.pfield.get("ready_check")
         self.persistent = self.pfield.get("persistent", True)
         self.session = self.pfield.get("session", cfg["context"]["session"])
+        # Directories on the target for the helper scripts, and for the process
+        # output and marker files: set them apart to run several launchers on
+        # one host without sharing files.
+        self.scripts_dir = cfg["context"].get("scripts_dir", "/tmp")
+        self.logs_dir = cfg["context"].get("logs_dir", "/tmp")
         self.deps = list(self.pfield.get("depends", []))
         self.force_sigquit = self.pfield.get("force_sigquit", False)
         self.variants = [
@@ -183,5 +188,5 @@ class ConfigParser:
                 if self.machine is None
                 else "connected to {}".format(self.machine)
             )
-        await ensure_resources(self.ssh)
+        await ensure_resources(self.ssh, self.scripts_dir, self.logs_dir)
         return True

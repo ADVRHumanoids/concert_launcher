@@ -74,7 +74,7 @@ async def _kill_one(
 
     # Refuse a foreign same-name window before writing markers or signals.
     if config.persistent:
-        windows = await tmux.list_windows(config.ssh, config.session)
+        windows = await tmux.list_windows(config.ssh, config.session, config.logs_dir)
         existing = windows.get(process)
         if existing is not None:
             tmux.require_managed_window(config.session, process, existing)
@@ -83,7 +83,7 @@ async def _kill_one(
     try:
         # Status exposes STOPPING while this operation is in progress. Cleanup
         # is best-effort in ``finally`` so failures do not leave stale state.
-        await remote.run_cmd(config.ssh, "touch /tmp/{}.KILLING".format(process))
+        await remote.run_cmd(config.ssh, "touch {}/{}.KILLING".format(config.logs_dir, process))
         marker_created = True
 
         # A dependency cannot be stopped while a configured persistent
@@ -107,7 +107,7 @@ async def _kill_one(
 
         # Re-read tmux after dependant shutdown because the target may have
         # changed state while recursive work was running.
-        windows = await tmux.list_windows(config.ssh, config.session)
+        windows = await tmux.list_windows(config.ssh, config.session, config.logs_dir)
         info = windows.get(process)
         if info is None:
             await config.print("not running")
@@ -125,7 +125,7 @@ async def _kill_one(
             try:
                 await remote.run_cmd(
                     config.ssh,
-                    "rm -f /tmp/{}.KILLING".format(process),
+                    "rm -f {}/{}.KILLING".format(config.logs_dir, process),
                     throw_on_failure=False,
                 )
             except Exception:
@@ -153,7 +153,9 @@ async def _send_stop_signal(config, process, graceful):
     await _send_tmux_signal_key(config, process, signal_name)
 
     attempts = 0
-    while await tmux.window_alive(config.ssh, config.session, process):
+    while await tmux.window_alive(
+        config.ssh, config.session, process, config.logs_dir
+    ):
         await asyncio.sleep(1)
         attempts += 1
         if attempts > 5 and use_graceful:

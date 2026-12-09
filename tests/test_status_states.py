@@ -32,7 +32,7 @@ class StatusStateTests(unittest.TestCase):
         }
         launcher = Launcher(config, connection_manager=LocalManager())
 
-        async def list_windows(_connection, _session):
+        async def list_windows(_connection, _session, _logs_dir="/tmp"):
             return {
                 "controller": {
                     "dead": True,

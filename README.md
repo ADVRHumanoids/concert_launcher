@@ -40,6 +40,8 @@ example using controllable proxies.
 ```yaml
 context:
   session: robot
+  scripts_dir: /tmp   # optional: launcher helper scripts on each machine (default /tmp)
+  logs_dir: /tmp      # optional: process output and marker files on each machine (default /tmp)
   params:
     robot_name: centauro
 

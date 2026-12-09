@@ -18,6 +18,9 @@ from .errors import ProcessError, RemoteConnectionError
 # so status presents them as stopped while retaining the raw exit status.
 STOPPED_EXIT_STATUSES = {0, 130, 131, 143}
 
+# Seconds a machine may take to answer a status query.
+STATUS_GROUP_TIMEOUT = 1.5
+
 
 def _tail_follow_command(path, num_lines):
     """Follow a log file, using low-latency GNU tail polling when available."""
@@ -38,8 +41,13 @@ async def status(
     process=None,
     print_to_stdout=False,
     raise_on_unavailable=True,
+    group_timeout=STATUS_GROUP_TIMEOUT,
 ):
-    """Return normalized lifecycle state for configured processes."""
+    """Return normalized lifecycle state for configured processes.
+
+    Machines are queried concurrently; one which does not answer within
+    ``group_timeout`` seconds is reported UNAVAILABLE (or raises, in strict mode).
+    """
     names = [process] if process is not None else [
         name for name in launcher.cfg if name != "context"
     ]
@@ -54,13 +62,27 @@ async def status(
     for name, config in configs.items():
         grouped.setdefault((config.machine, config.session), []).append(name)
 
-    result = {}
-    rows = []
-    for (machine, session), group_names in grouped.items():
+    async def list_group(config, session):
+        await config.connect(announce=False)
+        return await tmux.list_windows(config.ssh, session, config.logs_dir)
+
+    async def inspect_group(machine, session, group_names):
+        # Groups run concurrently and each has a deadline, so a machine which
+        # is down or slow cannot delay the status of the others.
+        result = {}
+        rows = []
         config = configs[group_names[0]]
         try:
-            await config.connect(announce=False)
-            windows = await tmux.list_windows(config.ssh, session)
+            try:
+                windows = await asyncio.wait_for(
+                    list_group(config, session), group_timeout
+                )
+            except asyncio.TimeoutError as exc:
+                raise RemoteConnectionError(
+                    machine,
+                    "status",
+                    TimeoutError("no answer within {} s".format(group_timeout)),
+                ) from exc
         except RemoteConnectionError as exc:
             # Dashboard mode keeps other hosts visible; strict library mode
             # re-raises the typed error after removing the stale connection.
@@ -83,7 +105,7 @@ async def status(
                 }
                 result.setdefault(session, {})[name] = entry
                 rows.append(_row(name, session, entry))
-            continue
+            return result, rows
 
         # Convert raw tmux facts into the public launcher states. Foreign or
         # ambiguous name collisions are surfaced as CONFLICT, never RUNNING.
@@ -122,6 +144,20 @@ async def status(
             entry["machine"] = machine or "local"
             result.setdefault(session, {})[name] = entry
             rows.append(_row(name, session, entry))
+        return result, rows
+
+    outcomes = await asyncio.gather(
+        *(
+            inspect_group(machine, session, group_names)
+            for (machine, session), group_names in grouped.items()
+        )
+    )
+    result = {}
+    rows = []
+    for group_result, group_rows in outcomes:
+        for session, entries in group_result.items():
+            result.setdefault(session, {}).update(entries)
+        rows.extend(group_rows)
 
     if print_to_stdout:
         launcher.reporter.status_table(rows)
@@ -150,7 +186,7 @@ async def pstree(launcher, process=None):
         config = launcher.process(name, level=0)
         try:
             await config.connect(announce=False)
-            windows = await tmux.list_windows(config.ssh, config.session)
+            windows = await tmux.list_windows(config.ssh, config.session, config.logs_dir)
             info = windows.get(name)
             if not info:
                 continue
@@ -162,8 +198,8 @@ async def pstree(launcher, process=None):
             # returns text suitable for both APIs and terminal output.
             _, stdout, _ = await remote.run_cmd(
                 config.ssh,
-                "python3 /tmp/concert_launcher_print_ps_tree.py {}".format(
-                    info["pid"]
+                "python3 {}/concert_launcher_print_ps_tree.py {}".format(
+                    config.scripts_dir, info["pid"]
                 ),
             )
             result[name] = stdout
@@ -210,7 +246,7 @@ async def watch(
         config = launcher.process(name, level=0)
         try:
             await config.connect(announce=False)
-            windows = await tmux.list_windows(config.ssh, config.session)
+            windows = await tmux.list_windows(config.ssh, config.session, config.logs_dir)
             info = windows.get(name)
             if info is not None:
                 tmux.require_managed_window(config.session, name, info)
@@ -220,7 +256,9 @@ async def watch(
 
         # Each process gets one independent follow stream. Quoting keeps
         # process names and caller-provided tail positions shell-safe.
-        command = _tail_follow_command("/tmp/{}.stdout".format(name), num_lines)
+        command = _tail_follow_command(
+            "{}/{}.stdout".format(config.logs_dir, name), num_lines
+        )
         tasks.append(
             remote.watch_process(
                 config.ssh,
@@ -244,7 +282,7 @@ async def wait_process(launcher, process, timeout=0, watch_output=True):
         # Validate ownership before starting an optional watch task, preventing
         # output operations from attaching to a foreign same-name window.
         await config.connect(announce=False)
-        initial_windows = await tmux.list_windows(config.ssh, config.session)
+        initial_windows = await tmux.list_windows(config.ssh, config.session, config.logs_dir)
         initial_info = initial_windows.get(process)
         if initial_info is not None:
             tmux.require_managed_window(config.session, process, initial_info)
@@ -262,7 +300,7 @@ async def wait_process(launcher, process, timeout=0, watch_output=True):
         # Tmux may briefly report a dead pane before populating its exit status,
         # so that state is polled at a shorter interval until complete.
         while True:
-            windows = await tmux.list_windows(config.ssh, config.session)
+            windows = await tmux.list_windows(config.ssh, config.session, config.logs_dir)
             info = windows.get(process)
             if info is None:
                 raise ProcessError("process {!r} is not running".format(process))

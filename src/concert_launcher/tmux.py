@@ -18,25 +18,41 @@ logger = logging.getLogger(__name__)
 # created by older Concert Launcher versions before the option existed.
 MANAGED_OPTION = "@concert_launcher_managed"
 WRAPPER_PATH = "/tmp/concert_launcher_wrapper.bash"
+WRAPPER_NAME = "concert_launcher_wrapper.bash"
 
 
-async def list_windows(connection, session):
+async def list_windows(connection, session, logs_dir="/tmp"):
     """Return tmux windows keyed by name with ownership and lifecycle state."""
     # Request every field in one tab-delimited command. Tabs preserve an empty
     # live exit-status column, unlike ordinary whitespace splitting.
-    command = (
+    list_command = (
         "tmux list-w -t {} -F "
         "'#{{session_name}}\t#{{window_name}}\t#{{window_id}}\t"
         "#{{pane_pid}}\t#{{pane_dead}}\texit=#{{pane_dead_status}}\t"
         "managed=#{{{}}}\t#{{pane_start_command}}'"
     ).format(shlex.quote(session), MANAGED_OPTION)
+
+    # Everything is fetched with ONE remote command, i.e. one SSH channel per
+    # poll however many windows exist: the tmux rows, then a line with tmux's
+    # exit status, then the launcher marker files present in ``logs_dir``.
+    quoted_logs = shlex.quote(logs_dir)
+    command = (
+        "{list}; rc=$?; echo {rc}$rc; "
+        "for f in {d}/*.STARTING {d}/*.KILLING; do "
+        '[ -f "$f" ] && echo {marker}"$f"; done; true'
+    ).format(list=list_command, rc=_RC_PREFIX, d=quoted_logs, marker=_MARKER_PREFIX)
     returncode, stdout, stderr = await run_cmd(
         connection, command, throw_on_failure=False
     )
-    if returncode == 1:
-        return {}
-    if returncode != 0:
+    rows, tmux_rc, markers = _split_listing(stdout, logs_dir)
+    if tmux_rc is None:
+        # the command itself could not run: no sentinel was printed
         raise CommandError(command, returncode, stderr)
+    if tmux_rc == 1:
+        return {}
+    if tmux_rc != 0:
+        raise CommandError(list_command, tmux_rc, stderr)
+    stdout = rows
 
     result = {}
     for line in stdout.splitlines():
@@ -69,13 +85,15 @@ async def list_windows(connection, session):
         dead_status = exit_field[len("exit="):]
         exitstatus = int(dead_status) if dead_status else (None if is_dead else 0)
         tagged = managed_field[len("managed="):] == "1"
-        legacy_managed = start_command.startswith(WRAPPER_PATH + " ")
+        # the wrapper may live in a configured scripts dir, not only in /tmp
+        legacy_managed = start_command.split(" ", 1)[0].endswith("/" + WRAPPER_NAME) \
+            and start_command.startswith("/")
         managed = tagged or legacy_managed
         run_pending = False
         kill_pending = False
         if managed:
-            run_pending = await _marker_exists(connection, window, ".STARTING")
-            kill_pending = await _marker_exists(connection, window, ".KILLING")
+            run_pending = (window + ".STARTING") in markers
+            kill_pending = (window + ".KILLING") in markers
 
         entry = {
             "id": window_id,
@@ -112,16 +130,29 @@ async def list_windows(connection, session):
     return result
 
 
-async def _marker_exists(connection, window, suffix):
-    """Check a launcher marker using a shell-safe path."""
-    path = shlex.quote("/tmp/{}{}".format(window, suffix))
-    return (
-        await run_cmd(
-            connection,
-            "test -f {}".format(path),
-            throw_on_failure=False,
-        )
-    )[0] == 0
+# Lines of the batched listing command that are not tmux rows.
+_RC_PREFIX = "__concert_launcher_rc__="
+_MARKER_PREFIX = "__concert_launcher_marker__ "
+
+
+def _split_listing(stdout, logs_dir):
+    """Split batched output into (tmux rows, tmux exit status, marker names)."""
+    rows = []
+    markers = set()
+    tmux_rc = None
+    for line in stdout.splitlines():
+        if line.startswith(_RC_PREFIX):
+            try:
+                tmux_rc = int(line[len(_RC_PREFIX):])
+            except ValueError:
+                pass
+        elif tmux_rc is not None and line.startswith(_MARKER_PREFIX):
+            path = line[len(_MARKER_PREFIX):]
+            prefix = logs_dir.rstrip("/") + "/"
+            markers.add(path[len(prefix):] if path.startswith(prefix) else path.rsplit("/", 1)[-1])
+        elif tmux_rc is None:
+            rows.append(line)
+    return "\n".join(rows), tmux_rc, markers
 
 
 # Ownership policy is expressed in one place so start, stop, monitoring, and
@@ -167,9 +198,9 @@ async def has_window(connection, session, window):
     raise CommandError(command, returncode, stderr)
 
 
-async def window_alive(connection, session, window):
+async def window_alive(connection, session, window, logs_dir="/tmp"):
     """Return true only for a unique, live, launcher-managed window."""
-    windows = await list_windows(connection, session)
+    windows = await list_windows(connection, session, logs_dir)
     info = windows.get(window)
     if info is None or info.get("ambiguous") or not info.get("managed"):
         return False
@@ -191,15 +222,23 @@ def _spawn_lock():
     return _spawn_lock_value
 
 
-async def spawn_window(connection, session, window, cmd):
+async def spawn_window(
+    connection, session, window, cmd, scripts_dir="/tmp", logs_dir="/tmp"
+):
     """Create or respawn one managed window under the global spawn lock."""
     async with _spawn_lock():
-        return await _spawn_window(connection, session, window, cmd)
+        return await _spawn_window(
+            connection, session, window, cmd, scripts_dir, logs_dir
+        )
 
 
-async def _spawn_window(connection, session, window, cmd):
+async def _spawn_window(connection, session, window, cmd, scripts_dir, logs_dir):
     """Choose new session, new window, or safe managed respawn."""
-    windows = await list_windows(connection, session)
+    windows = await list_windows(connection, session, logs_dir)
+    # wrapper invocation: script, process name, command, output/markers dir
+    wrapper = "{}/{}".format(scripts_dir, WRAPPER_NAME)
+    quoted_wrapper = shlex.quote(wrapper)
+    quoted_logs = shlex.quote(logs_dir)
     quoted_cmd = shlex.quote(cmd)
     quoted_session = shlex.quote(session)
     quoted_window = shlex.quote(window)
@@ -216,8 +255,8 @@ async def _spawn_window(connection, session, window, cmd):
         commands = [
             (
                 "tmux new-session -d -s {s} -n {w} "
-                "/tmp/concert_launcher_wrapper.bash {w} {c}"
-            ).format(s=quoted_session, w=quoted_window, c=quoted_cmd),
+                "{x} {w} {c} {l}"
+            ).format(x=quoted_wrapper, l=quoted_logs, s=quoted_session, w=quoted_window, c=quoted_cmd),
             tag_command,
             "tmux set -t {} aggressive-resize on".format(quoted_session),
             "tmux set -t {} mouse on".format(quoted_session),
@@ -230,8 +269,8 @@ async def _spawn_window(connection, session, window, cmd):
         commands = [
             (
                 "tmux new-window -d -a -t {s} -n {w} "
-                "/tmp/concert_launcher_wrapper.bash {w} {c}"
-            ).format(s=quoted_session, w=quoted_window, c=quoted_cmd),
+                "{x} {w} {c} {l}"
+            ).format(x=quoted_wrapper, l=quoted_logs, s=quoted_session, w=quoted_window, c=quoted_cmd),
             tag_command,
             "tmux set -t {target} aggressive-resize on".format(
                 target=quoted_target
@@ -247,8 +286,10 @@ async def _spawn_window(connection, session, window, cmd):
                 connection,
                 (
                     "tmux respawn-window -t {target} "
-                    "/tmp/concert_launcher_wrapper.bash {w} {c} && {tag}"
+                    "{x} {w} {c} {l} && {tag}"
                 ).format(
+                    x=quoted_wrapper,
+                    l=quoted_logs,
                     target=quoted_target,
                     w=quoted_window,
                     c=quoted_cmd,

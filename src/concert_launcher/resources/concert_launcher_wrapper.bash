@@ -4,10 +4,11 @@ set -o pipefail
 
 NAME=$1
 CMD=$2
-STDOUT_FILE=/tmp/$NAME.stdout
+LOGS_DIR=${3:-/tmp}  # process output and marker files
+STDOUT_FILE=$LOGS_DIR/$NAME.stdout
 
 cleanup() {
-    rm -f "/tmp/$NAME.STARTING" "/tmp/$NAME.KILLING"
+    rm -f "$LOGS_DIR/$NAME.STARTING" "$LOGS_DIR/$NAME.KILLING"
 }
 trap cleanup EXIT
 

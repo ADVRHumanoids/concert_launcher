@@ -5,6 +5,15 @@ from concert_launcher import tmux
 from concert_launcher.errors import ProcessError
 
 
+def batched(rows, rc=0, markers=()):
+    """Output of the batched listing command: tmux rows, exit status, markers."""
+    out = rows + "\n" if rows else ""
+    out += "__concert_launcher_rc__={}\n".format(rc)
+    for marker in markers:
+        out += "__concert_launcher_marker__ {}\n".format(marker)
+    return 0, out, ""
+
+
 class TmuxTests(unittest.TestCase):
     def run_async(self, coroutine):
         loop = asyncio.new_event_loop()
@@ -21,11 +30,9 @@ class TmuxTests(unittest.TestCase):
             del connection, throw_on_failure
             commands.append(command)
             if command.startswith("tmux list-w"):
-                return (
-                    0,
+                return batched(
                     "robot\tprocess\t@1\t123\t1\texit=17\tmanaged=1\t"
-                    "/tmp/concert_launcher_wrapper.bash process cmd",
-                    "",
+                    "/tmp/concert_launcher_wrapper.bash process cmd"
                 )
             if command.startswith("test -f"):
                 return 1, "", ""
@@ -57,11 +64,9 @@ class TmuxTests(unittest.TestCase):
         async def fake_run_cmd(connection, command, throw_on_failure=False):
             del connection, throw_on_failure
             if command.startswith("tmux list-w"):
-                return (
-                    0,
+                return batched(
                     "robot\tprocess\t@1\t123\t0\texit=\tmanaged=1\t"
-                    "/tmp/concert_launcher_wrapper.bash process cmd",
-                    "",
+                    "/tmp/concert_launcher_wrapper.bash process cmd"
                 )
             if command.startswith("test -f"):
                 return 1, "", ""
@@ -85,11 +90,9 @@ class TmuxTests(unittest.TestCase):
         async def fake_run_cmd(connection, command, throw_on_failure=False):
             del connection, throw_on_failure
             if command.startswith("tmux list-w"):
-                return (
-                    0,
+                return batched(
                     "robot\tprocess\t@1\t123\t0\texit=\tmanaged=\t"
-                    "/tmp/concert_launcher_wrapper.bash process cmd",
-                    "",
+                    "/tmp/concert_launcher_wrapper.bash process cmd"
                 )
             if command.startswith("test -f"):
                 return 1, "", ""
@@ -115,13 +118,11 @@ class TmuxTests(unittest.TestCase):
             del connection, throw_on_failure
             commands.append(command)
             if command.startswith("tmux list-w"):
-                return (
-                    0,
+                return batched(
                     "robot\tmanaged\t@1\t123\t0\texit=\tmanaged=1\t"
                     "/tmp/concert_launcher_wrapper.bash managed cmd\n"
                     "robot\tforeign;touch /tmp/pwned\t@2\t124\t0\texit=\t"
-                    "managed=\tsleep 1000",
-                    "",
+                    "managed=\tsleep 1000"
                 )
             if command.startswith("test -f"):
                 return 1, "", ""
@@ -136,10 +137,11 @@ class TmuxTests(unittest.TestCase):
 
             self.assertTrue(result["managed"]["managed"])
             self.assertFalse(result["foreign;touch /tmp/pwned"]["managed"])
-            marker_commands = [c for c in commands if c.startswith("test -f")]
-            self.assertEqual(len(marker_commands), 2)
-            self.assertTrue(all("managed" in c for c in marker_commands))
-            self.assertTrue(all("pwned" not in c for c in marker_commands))
+            # a single remote command per listing, however many windows exist,
+            # and no window name is ever interpolated into a shell command
+            self.assertEqual(len(commands), 1)
+            self.assertNotIn("test -f", commands[0])
+            self.assertNotIn("pwned", commands[0])
 
         self.run_async(scenario())
 
@@ -149,12 +151,10 @@ class TmuxTests(unittest.TestCase):
         async def fake_run_cmd(connection, command, throw_on_failure=False):
             del connection, throw_on_failure
             if command.startswith("tmux list-w"):
-                return (
-                    0,
+                return batched(
                     "robot\tprocess\t@1\t123\t0\texit=\tmanaged=1\t"
                     "/tmp/concert_launcher_wrapper.bash process cmd\n"
-                    "robot\tprocess\t@2\t124\t0\texit=\tmanaged=\tsleep 1000",
-                    "",
+                    "robot\tprocess\t@2\t124\t0\texit=\tmanaged=\tsleep 1000"
                 )
             if command.startswith("test -f"):
                 return 1, "", ""
@@ -184,10 +184,8 @@ class TmuxTests(unittest.TestCase):
             del connection, throw_on_failure
             commands.append(command)
             if command.startswith("tmux list-w"):
-                return (
-                    0,
-                    "robot\tprocess\t@9\t321\t0\texit=\tmanaged=\tsleep 1000",
-                    "",
+                return batched(
+                    "robot\tprocess\t@9\t321\t0\texit=\tmanaged=\tsleep 1000"
                 )
             return 0, "", ""
 
@@ -212,10 +210,8 @@ class TmuxTests(unittest.TestCase):
             del connection, throw_on_failure
             commands.append(command)
             if command.startswith("tmux list-w"):
-                return (
-                    0,
-                    "robot\tforeign\t@1\t123\t0\texit=\tmanaged=\tsleep 1000",
-                    "",
+                return batched(
+                    "robot\tforeign\t@1\t123\t0\texit=\tmanaged=\tsleep 1000"
                 )
             return 0, "", ""
 

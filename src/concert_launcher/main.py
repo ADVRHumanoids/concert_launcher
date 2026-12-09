@@ -170,7 +170,7 @@ async def do_main(argv=None):
 
 def main(argv=None):
     try:
-        return asyncio.get_event_loop().run_until_complete(do_main(argv))
+        return asyncio.run(do_main(argv))
     except KeyboardInterrupt:
         return 130
     except RemoteConnectionError as exc:
