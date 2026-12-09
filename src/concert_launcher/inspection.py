@@ -29,9 +29,9 @@ def _tail_follow_command(path, num_lines):
     return (
         "touch {path} && "
         "if tail --help 2>&1 | grep -q -- '--sleep-interval'; then "
-        "tail -f -s 0.1 -n {lines} {path}; "
+        "exec tail -f -s 0.1 -n {lines} {path}; "
         "else "
-        "tail -f -n {lines} {path}; "
+        "exec tail -f -n {lines} {path}; "
         "fi"
     ).format(path=output_path, lines=tail_position)
 

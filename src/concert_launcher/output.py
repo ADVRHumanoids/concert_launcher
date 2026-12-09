@@ -137,7 +137,7 @@ class ConsoleReporter:
 
         async def print_line(line):
             # Resetting after the label prevents its color leaking into output.
-            print("{} {}".format(label, line), end="", file=self.stream)
+            print("{} {}".format(label, line), end="", file=self.stream, flush=True)
 
         return print_line
 

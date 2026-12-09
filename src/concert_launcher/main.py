@@ -1,15 +1,17 @@
 """Console entry point."""
 
 import asyncio
+import contextlib
 from datetime import datetime
 import io
 import logging
 import os
+import shlex
 import shutil
 import sys
 import time
 
-from . import monitoring_session
+from . import monitoring_session, remote
 from .cli import (
     build_parser,
     default_config_path,
@@ -71,6 +73,72 @@ def _fit_watch_frame(frame, rows):
     return "\n".join(lines)
 
 
+async def _run_process(launcher, args, params, variants):
+    watch_task = None
+    next_line = None
+    process = args.process
+    watch = args.watch and launcher.process(process).persistent
+
+    async def stop_watch():
+        if watch_task is not None:
+            watch_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await watch_task
+
+    def watch_printer(name):
+        print_line = launcher.reporter.watch_printer(name)
+
+        async def print_and_advance(line):
+            nonlocal next_line
+            await print_line(line)
+            next_line += 1
+
+        return print_and_advance
+
+    async def watch_startup(name, event):
+        nonlocal next_line, watch_task
+        if name != process or event not in (
+            "state is Starting", "state is WaitingReady", "state is Ready",
+        ):
+            return
+        if watch_task is not None and not watch_task.done():
+            return
+        await stop_watch()
+        if next_line is None:
+            config = launcher.process(process)
+            connection = await launcher.connection_manager.get(config.machine)
+            path = shlex.quote("{}/{}.stdout".format(config.logs_dir, process))
+            _, line_count, _ = await remote.run_cmd(
+                connection,
+                "if [ -f {0} ]; then wc -l < {0}; else echo 0; fi".format(path),
+            )
+            # The wrapper appends across launches. Capture the boundary before
+            # spawn so tail can catch up even if the first lines arrive quickly.
+            next_line = int(line_count) + 1
+        watch_task = asyncio.ensure_future(
+            launcher.watch(
+                process, printer_coro_factory=watch_printer,
+                num_lines="+{}".format(next_line),
+            )
+        )
+
+    options = {"params": params, "variants": variants}
+    if watch:
+        options["notify_event"] = watch_startup
+    try:
+        if args.ssh_retries:
+            success = await launcher.execute_with_recovery(
+                process, retries=args.ssh_retries, **options
+            )
+        else:
+            success = await launcher.execute_process(process, **options)
+        if watch and success:
+            return await launcher.wait_process(process, watch_output=False)
+        return 0 if success else 1
+    finally:
+        await stop_watch()
+
+
 async def do_main(argv=None):
     parser = build_parser(default_config_path())
     args = parser.parse_args(argv)
@@ -109,20 +177,7 @@ async def do_main(argv=None):
                     process=args.process, cfg=config
                 )
                 spawn_monitor()
-            if args.ssh_retries:
-                success = await launcher.execute_with_recovery(
-                    args.process,
-                    params=params,
-                    variants=variants,
-                    retries=args.ssh_retries,
-                )
-            else:
-                success = await launcher.execute_process(
-                    args.process, params=params, variants=variants
-                )
-            if args.watch and success:
-                return await launcher.wait_process(args.process)
-            return 0 if success else 1
+            return await _run_process(launcher, args, params, variants)
 
         if args.command == "kill":
             target = None if args.all else args.process

@@ -73,7 +73,8 @@ def build_parser(config_path=None):
 
     run = commands.add_parser("run", help="start a process and its dependencies")
     run.add_argument("process").completer = complete_process
-    run.add_argument("--watch", "-w", action="store_true")
+    run.add_argument("--watch", "-w", action="store_true",
+                     help="stream process output during startup and wait for exit")
     run.add_argument("--params", "-p", nargs="+")
     run.add_argument("--variants", "-v", nargs="+")
     run.add_argument("--monitor", "-m", action="store_true")

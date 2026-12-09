@@ -93,6 +93,7 @@ fetches it immediately. Local files are read on every invocation.
 
 ```bash
 concert_launcher run controller
+concert_launcher run controller --watch
 concert_launcher run controller --variants debug torque
 concert_launcher run controller --params robot_name:=kyon
 concert_launcher run controller --ssh-retries 2
@@ -105,6 +106,10 @@ concert_launcher kill --all
 
 Status output is grouped into stable columns and explicitly marks unavailable
 hosts instead of silently omitting them.
+
+`run --watch` streams the requested persistent process during its readiness
+checks and returns its exit status after it exits. Dependencies still need to
+be ready before the requested process starts.
 
 ## Asyncio API
 

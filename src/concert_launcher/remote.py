@@ -5,6 +5,7 @@ behavior aligned and converts transport failures into ``RemoteConnectionError``.
 """
 
 import asyncio
+import contextlib
 import logging
 import shlex
 import shutil
@@ -123,6 +124,7 @@ async def watch_process(
 ):
     """Stream stdout lines until the command ends or the transport fails."""
     del interactive, throw_on_failure
+    proc = None
     try:
         # Keep the stream object alive while forwarding each line to the
         # caller-provided coroutine. The higher layer owns cancellation.
@@ -153,3 +155,14 @@ async def watch_process(
                 connection_machine(connection), "watch process output", exc
             ) from exc
         raise
+    finally:
+        if proc is not None:
+            if connection is None:
+                if proc.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.terminate()
+                    await proc.communicate()
+            else:
+                with contextlib.suppress(asyncssh.Error, OSError):
+                    proc.terminate()
+                proc.close()
