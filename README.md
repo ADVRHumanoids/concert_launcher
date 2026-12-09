@@ -67,6 +67,28 @@ controller:
 `machine` can be omitted or set to `local`. Remote machines use the
 `user@host` form.
 
+Pass a local YAML path or an SFTP URI to `--config` (`-c`), or set
+`CONCERT_LAUNCHER_DEFAULT_CONFIG` to either form. With no override, the CLI
+looks for `launcher.yaml` in the current directory.
+
+```bash
+concert_launcher status -c 'sftp://operator@robot-pc/etc/concert/launcher.yaml'
+concert_launcher run controller -c 'sftp://operator@robot-pc:2222/etc/concert/launcher.yaml' --refresh-config
+```
+
+Use an absolute remote path and percent-encode reserved characters in file
+names, such as `%20` for a space. `ssh://` is accepted as an alias and also
+uses SFTP. Config reads use the launcher's SSH authentication and host-key
+settings, including `CONCERT_LAUNCHER_SSH_KEY` and
+`CONCERT_LAUNCHER_KNOWN_HOSTS` when set. The config host supplies the YAML.
+Each process still runs on the `machine` specified in that YAML.
+
+The CLI caches remote YAML for 60 seconds under
+`${XDG_CACHE_HOME:-$HOME/.cache}/concert_launcher/configs`. A fresh entry can
+be used while the config server is offline. After expiry the CLI must fetch
+the file successfully. `--refresh-config` evicts the selected remote entry and
+fetches it immediately. Local files are read on every invocation.
+
 ## CLI
 
 ```bash

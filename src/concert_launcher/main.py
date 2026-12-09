@@ -13,10 +13,9 @@ from . import monitoring_session
 from .cli import (
     build_parser,
     default_config_path,
-    load_config,
     parse_assignments,
-    process_choices,
 )
+from .config_source import load_config_source
 from .errors import LauncherError, RemoteConnectionError
 from .launcher import Launcher
 from .output import ConsoleReporter, cli_color_enabled
@@ -73,12 +72,14 @@ def _fit_watch_frame(frame, rows):
 
 
 async def do_main(argv=None):
-    config_path = default_config_path()
-    parser = build_parser(config_path, process_choices(config_path))
+    parser = build_parser(default_config_path())
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=getattr(logging, args.log_level.upper()))
-    config = load_config(os.path.abspath(args.config) if args.config else None)
+    config = await load_config_source(args.config, refresh=args.refresh_config)
+    process = getattr(args, "process", None)
+    if process is not None and (process == "context" or process not in config):
+        parser.error("unknown process {!r}".format(process))
     launcher = Launcher(
         config,
         reporter=ConsoleReporter(

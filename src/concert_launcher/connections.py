@@ -23,6 +23,22 @@ KEEPALIVE_INTERVAL = 5
 KEEPALIVE_COUNT_MAX = 3
 
 
+def ssh_connect_options():
+    """Return the SSH defaults shared by launch targets and config reads."""
+    options = {
+        "connect_timeout": CONNECT_TIMEOUT,
+        "keepalive_interval": KEEPALIVE_INTERVAL,
+        "keepalive_count_max": KEEPALIVE_COUNT_MAX,
+    }
+    key_path = os.environ.get("CONCERT_LAUNCHER_SSH_KEY")
+    known_hosts = os.environ.get("CONCERT_LAUNCHER_KNOWN_HOSTS")
+    if key_path:
+        options["client_keys"] = [key_path]
+    if known_hosts:
+        options["known_hosts"] = known_hosts
+    return options
+
+
 class ConnectionManager:
     """Cache healthy SSH connections and make failures explicit.
 
@@ -85,25 +101,6 @@ class ConnectionManager:
             host = host_part
         return user, host, port
 
-    @staticmethod
-    def _connect_options():
-        # Bound the TCP/SSH handshake: an unreachable host must fail quickly.
-        options = {
-            "connect_timeout": CONNECT_TIMEOUT,
-            # A remote which vanishes under an idle connection (e.g. a ``tail -f``
-            # on a rebooted robot) is detected within ~15 s and the connection
-            # closed, so it is not reused as if it were healthy.
-            "keepalive_interval": KEEPALIVE_INTERVAL,
-            "keepalive_count_max": KEEPALIVE_COUNT_MAX,
-        }
-        key_path = os.environ.get("CONCERT_LAUNCHER_SSH_KEY")
-        known_hosts = os.environ.get("CONCERT_LAUNCHER_KNOWN_HOSTS")
-        if key_path:
-            options["client_keys"] = [key_path]
-        if known_hosts:
-            options["known_hosts"] = known_hosts
-        return options
-
     # AsyncSSH versions expose slightly different health helpers. Treat any
     # failing health check as closed rather than risking reuse of a bad socket.
     @staticmethod
@@ -137,7 +134,7 @@ class ConnectionManager:
                 self._connections.pop(machine, None)
 
             user, host, port = self._parse_machine(machine)
-            options = self._connect_options()
+            options = ssh_connect_options()
             if port is not None:
                 options["port"] = port
             try:
