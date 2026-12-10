@@ -10,6 +10,7 @@ import logging
 import time
 
 from . import remote, tmux
+from .markers import held_marker
 from .errors import ConfigurationError, ProcessError, RemoteConnectionError
 from .operations import TaskRegistry
 
@@ -79,13 +80,9 @@ async def _execute_one(
         if existing is not None:
             tmux.require_managed_window(config.session, process, existing)
 
-    marker_created = False
-    try:
-        # Status uses this marker to distinguish STARTING from a normal running
-        # pane. It is removed in ``finally`` even if dependency startup fails.
-        await remote.run_cmd(config.ssh, "touch {}/{}.STARTING".format(config.logs_dir, process))
-        marker_created = True
-
+    # Status uses this marker to distinguish STARTING from a normal running
+    # pane. It is removed even if dependency startup fails (see markers.py).
+    async with held_marker(config, process, "STARTING"):
         # Dependencies are scheduled concurrently, but this node does not start
         # until every dependency task has completed its readiness phase.
         if config.deps:
@@ -127,16 +124,6 @@ async def _execute_one(
         await config.notify_state("Ready")
         await config.print("ready")
         return True
-    finally:
-        if marker_created:
-            try:
-                await remote.run_cmd(
-                    config.ssh,
-                    "rm -f {}/{}.STARTING".format(config.logs_dir, process),
-                    throw_on_failure=False,
-                )
-            except Exception:
-                logger.debug("could not remove start marker", exc_info=True)
 
 
 async def _run_one_shot(config, command):

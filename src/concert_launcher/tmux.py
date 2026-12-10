@@ -9,6 +9,7 @@ import asyncio
 import logging
 import shlex
 
+from . import markers as markers_mod
 from .errors import CommandError, ProcessError
 from .remote import run_cmd
 
@@ -34,12 +35,15 @@ async def list_windows(connection, session, logs_dir="/tmp"):
 
     # Everything is fetched with ONE remote command, i.e. one SSH channel per
     # poll however many windows exist: the tmux rows, then a line with tmux's
-    # exit status, then the launcher marker files present in ``logs_dir``.
+    # exit status, then the launcher marker files present in ``logs_dir`` with
+    # their age in seconds, by the target's clock (no age if stat cannot tell).
     quoted_logs = shlex.quote(logs_dir)
     command = (
-        "{list}; rc=$?; echo {rc}$rc; "
+        "{list}; rc=$?; echo {rc}$rc; now=$(date +%s); "
         "for f in {d}/*.STARTING {d}/*.KILLING; do "
-        '[ -f "$f" ] && echo {marker}"$f"; done; true'
+        '[ -f "$f" ] || continue; '
+        'if m=$(stat -c %Y "$f" 2>/dev/null); then echo {marker}"$((now - m)) $f"; '
+        'else echo {marker}"$f"; fi; done; true'
     ).format(list=list_command, rc=_RC_PREFIX, d=quoted_logs, marker=_MARKER_PREFIX)
     returncode, stdout, stderr = await run_cmd(
         connection, command, throw_on_failure=False
@@ -92,8 +96,11 @@ async def list_windows(connection, session, logs_dir="/tmp"):
         run_pending = False
         kill_pending = False
         if managed:
-            run_pending = (window + ".STARTING") in markers
-            kill_pending = (window + ".KILLING") in markers
+            # a marker not refreshed for a while was left behind: ignored
+            run_pending = (window + ".STARTING") in markers \
+                and markers_mod.is_fresh(markers[window + ".STARTING"])
+            kill_pending = (window + ".KILLING") in markers \
+                and markers_mod.is_fresh(markers[window + ".KILLING"])
 
         entry = {
             "id": window_id,
@@ -136,9 +143,11 @@ _MARKER_PREFIX = "__concert_launcher_marker__ "
 
 
 def _split_listing(stdout, logs_dir):
-    """Split batched output into (tmux rows, tmux exit status, marker names)."""
+    """Split batched output into (tmux rows, tmux exit status, marker name -> age).
+
+    A marker line is ``<prefix>[<age seconds> ]<path>``; age None when absent."""
     rows = []
-    markers = set()
+    markers = {}
     tmux_rc = None
     for line in stdout.splitlines():
         if line.startswith(_RC_PREFIX):
@@ -148,8 +157,13 @@ def _split_listing(stdout, logs_dir):
                 pass
         elif tmux_rc is not None and line.startswith(_MARKER_PREFIX):
             path = line[len(_MARKER_PREFIX):]
+            age = None
+            first, _, remainder = path.partition(" ")
+            if remainder and first.lstrip("-").isdigit():
+                age, path = int(first), remainder
             prefix = logs_dir.rstrip("/") + "/"
-            markers.add(path[len(prefix):] if path.startswith(prefix) else path.rsplit("/", 1)[-1])
+            name = path[len(prefix):] if path.startswith(prefix) else path.rsplit("/", 1)[-1]
+            markers[name] = age
         elif tmux_rc is None:
             rows.append(line)
     return "\n".join(rows), tmux_rc, markers

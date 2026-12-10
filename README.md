@@ -104,6 +104,18 @@ concert_launcher kill controller
 concert_launcher kill --all
 ```
 
+`kill` sends SIGINT and escalates every 5 s while the process is still alive:
+to SIGQUIT, then to SIGKILL (for every process of the window's session but the
+launcher wrapper, which records the exit status). A process still alive 5 s
+after SIGKILL fails the stop with an error instead of waiting for ever.
+Killed processes report exit status 137.
+
+While a start or stop is in progress, status shows STARTING or STOPPING by way
+of a marker file (`<logs_dir>/<process>.STARTING` / `.KILLING`). The operation
+refreshes its marker every 5 s, and status ignores a marker older than 15 s: one
+left behind by an interrupted operation (launcher killed, connection lost)
+stops affecting status within 15 s.
+
 Status output is grouped into stable columns and explicitly marks unavailable
 hosts instead of silently omitting them.
 
