@@ -67,6 +67,10 @@ controller:
 `machine` can be omitted or set to `local`. Remote machines use the
 `user@host` form.
 
+Set `show_ui: false` on a process to mute it in the
+[dashboard](#interactive-dashboard)'s combined Output when the dashboard
+opens. **m** still unmutes it.
+
 Pass a local YAML path or an SFTP URI to `--config` (`-c`), or set
 `CONCERT_LAUNCHER_DEFAULT_CONFIG` to either form. With no override, the CLI
 looks for `launcher.yaml` in the current directory.
@@ -126,25 +130,44 @@ be ready before the requested process starts.
 
 ### Interactive dashboard
 
+The dashboard is built with [Textual](https://textual.textualize.io), an
+optional dependency (Python 3.9 or newer):
+
+```bash
+pip install 'concert_launcher[tui]'
+```
+
 Run `concert_launcher tui` in a terminal. It accepts the same `--config`
 and `--refresh-config` options as the other commands. Use **Tab** to switch
 between Status and Output, **1** or **2** to jump directly to either tab,
 and **q** to quit.
 
-Status shows each process's name, lifecycle status, machine, and time since
-its last live output. **Last output** shows `waiting` when a starting or
-running process has yet to emit a line and `disconnected` when its output
-stream drops. Only new process output updates the timer. Muted processes show
-`muted` alongside their activity. Use the arrow keys to select a process.
+Status shows each process's name, lifecycle status, machine, and output
+activity. **Last output** shows `● live` while a process has printed within the
+last 5 seconds, and otherwise the time of its last line (with the date when it
+was not today). It shows `waiting` when a starting or running process has yet
+to emit a line and `disconnected` when its output stream drops. Only new
+process output counts, not the history replayed when the dashboard opens.
+Muted processes show `muted` alongside their activity. Use the arrow keys, **Home**, and **End** to
+select a process. The footer lists the keys available in the current view.
+The config file path (or SFTP URI) the dashboard was opened with appears above
+the table. Processes with `show_ui: false` start muted.
 
 | Key | Action |
 | --- | --- |
 | `r` | Run the selected process and its dependencies, with a variant picker when choices are available |
 | `s` | Stop the selected process and its dependants gracefully |
 | `k` | Force-stop the selected process and its dependants, skipping the initial SIGINT |
-| `w` | Watch the selected process's live output |
+| `Enter`, `w` | Watch the selected process's live output, with its state and `r`, `s`, `k` (double-clicking a row does the same) |
 | `m` | Toggle whether the selected process appears in combined Output |
 | `i` | Inspect the command, machine, container, dependencies, and variant definitions |
+
+A watch shows the process's state and output activity above its output, and
+the outcome of the latest run or stop below it. **r**, **s**, and **k** work
+there as in Status.
+
+Stop and force-stop ask for confirmation first, listing every other process
+the stop also reaches. Press **y** to go ahead, or **n** or **Esc** to cancel.
 
 The Run picker lists variants from the selected process and its dependencies.
 Use the arrow keys to move and **Space** to toggle a choice. Options in the
@@ -156,8 +179,11 @@ to cancel. An empty selection uses the configured defaults.
 Output combines recent lines from all unmuted processes and prefixes each line
 with its process name. Muting hides that process's lines from the combined view
 while its individual watch stays available. Use the arrow keys or **Page Up**
-and **Page Down** to scroll, **End** to resume following the newest output, and
-**Esc** to return from a watch or definition to Status.
+and **Page Down** to scroll. Output and watch views follow new lines until you
+scroll up; scroll back to the bottom or press **End** to resume following. Press
+**Esc** to return from a watch or definition to Status. Press **c** to clear the
+current Output or watch view: only lines received afterwards appear there, while
+the other views keep their history.
 
 ## Asyncio API
 

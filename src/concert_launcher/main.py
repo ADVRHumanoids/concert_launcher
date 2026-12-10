@@ -16,7 +16,7 @@ from .cli import (
     default_config_path,
     parse_assignments,
 )
-from .config_source import load_config_source
+from .config_source import is_remote_config, load_config_source
 from .errors import LauncherError, RemoteConnectionError
 from .inspection import output_line_count
 from .launcher import Launcher
@@ -168,11 +168,16 @@ async def do_main(argv=None):
             try:
                 from .tui import run_tui
             except ImportError as exc:
-                if exc.name not in ("curses", "_curses"):
+                if exc.name is None or exc.name.split(".")[0] not in ("textual", "rich"):
                     raise
-                raise LauncherError("tui requires Python's curses support") from exc
+                raise LauncherError(
+                    "tui requires Textual: pip install 'concert_launcher[tui]'"
+                ) from exc
 
-            return await run_tui(launcher)
+            config_source = args.config
+            if config_source and not is_remote_config(config_source):
+                config_source = os.path.abspath(config_source)
+            return await run_tui(launcher, config_source)
 
         session = config["context"]["session"]
         if args.command == "run":
