@@ -7,12 +7,19 @@ starts operating on the process.
 
 import inspect
 import logging
+import os
 import shlex
+import weakref
 
 from .connections import default_connection_manager
 from .errors import ConfigurationError
 from .output import ProgressReporter
-from .resources import ensure_resources
+from .resources import RESOURCE_FILES, ensure_resources
+
+# Helper scripts already verified on a connection: (scripts_dir, logs_dir) pairs.
+# A new connection (e.g. after the target rebooted) is checked again.
+_resources_ready = weakref.WeakKeyDictionary()
+_local_resources_ready = set()
 
 logger = logging.getLogger(__name__)
 
@@ -188,5 +195,26 @@ class ConfigParser:
                 if self.machine is None
                 else "connected to {}".format(self.machine)
             )
-        await ensure_resources(self.ssh, self.scripts_dir, self.logs_dir)
+        await self._ensure_resources()
         return True
+
+    async def _ensure_resources(self):
+        # Once per connection: connect() runs on every status poll, and the check
+        # costs several round trips (on a slow link, enough to miss the deadline).
+        key = (self.scripts_dir, self.logs_dir)
+        if self.ssh is None:
+            ready = _local_resources_ready
+            if key in ready and all(
+                os.path.isfile(os.path.join(self.scripts_dir, name))
+                for name in RESOURCE_FILES
+            ):
+                return
+        else:
+            try:
+                ready = _resources_ready.setdefault(self.ssh, set())
+            except TypeError:  # not weak-referenceable: check every time
+                ready = set()
+            if key in ready:
+                return
+        await ensure_resources(self.ssh, self.scripts_dir, self.logs_dir)
+        ready.add(key)

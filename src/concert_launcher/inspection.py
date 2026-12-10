@@ -45,12 +45,16 @@ async def status(
 ):
     """Return normalized lifecycle state for configured processes.
 
+    ``process`` is one name, a list of names, or None for all of them.
     Machines are queried concurrently; one which does not answer within
     ``group_timeout`` seconds is reported UNAVAILABLE (or raises, in strict mode).
     """
-    names = [process] if process is not None else [
-        name for name in launcher.cfg if name != "context"
-    ]
+    if process is None:
+        names = [name for name in launcher.cfg if name != "context"]
+    elif isinstance(process, str):
+        names = [process]
+    else:
+        names = list(process)
 
     # Build each process view once, then group by transport and tmux session so
     # one SSH/tmux query can serve every process in that group.
