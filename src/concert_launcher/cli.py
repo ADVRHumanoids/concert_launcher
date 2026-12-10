@@ -107,5 +107,8 @@ def build_parser(config_path=None):
     watch.add_argument("--num-lines", "-n", default="+1")
     add_common(watch)
 
+    tui = commands.add_parser("tui", help="open the interactive process dashboard")
+    add_common(tui)
+
     argcomplete.autocomplete(parser)
     return parser

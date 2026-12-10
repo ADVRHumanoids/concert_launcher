@@ -151,7 +151,6 @@ async def do_main(argv=None):
             color=cli_color_enabled(sys.stdout),
         ),
     )
-    session = config["context"]["session"]
 
     def spawn_monitor():
         if args.command == "mon" and args.replace:
@@ -165,6 +164,17 @@ async def do_main(argv=None):
         )
 
     try:
+        if args.command == "tui":
+            try:
+                from .tui import run_tui
+            except ImportError as exc:
+                if exc.name not in ("curses", "_curses"):
+                    raise
+                raise LauncherError("tui requires Python's curses support") from exc
+
+            return await run_tui(launcher)
+
+        session = config["context"]["session"]
         if args.command == "run":
             params = parse_assignments(args.params, "--params")
             variants = args.variants or []

@@ -102,6 +102,7 @@ concert_launcher status --watch
 concert_launcher watch controller
 concert_launcher kill controller
 concert_launcher kill --all
+concert_launcher tui
 ```
 
 `kill` sends SIGINT and escalates every 5 s while the process is still alive:
@@ -122,6 +123,41 @@ hosts instead of silently omitting them.
 `run --watch` streams the requested persistent process during its readiness
 checks and returns its exit status after it exits. Dependencies still need to
 be ready before the requested process starts.
+
+### Interactive dashboard
+
+Run `concert_launcher tui` in a terminal. It accepts the same `--config`
+and `--refresh-config` options as the other commands. Use **Tab** to switch
+between Status and Output, **1** or **2** to jump directly to either tab,
+and **q** to quit.
+
+Status shows each process's name, lifecycle status, machine, and time since
+its last live output. **Last output** shows `waiting` when a starting or
+running process has yet to emit a line and `disconnected` when its output
+stream drops. Only new process output updates the timer. Muted processes show
+`muted` alongside their activity. Use the arrow keys to select a process.
+
+| Key | Action |
+| --- | --- |
+| `r` | Run the selected process and its dependencies, with a variant picker when choices are available |
+| `s` | Stop the selected process and its dependants gracefully |
+| `k` | Force-stop the selected process and its dependants, skipping the initial SIGINT |
+| `w` | Watch the selected process's live output |
+| `m` | Toggle whether the selected process appears in combined Output |
+| `i` | Inspect the command, machine, container, dependencies, and variant definitions |
+
+The Run picker lists variants from the selected process and its dependencies.
+Use the arrow keys to move and **Space** to toggle a choice. Options in the
+same group are mutually exclusive. Each row lists the processes it affects,
+and shared variant names apply across the dependency graph just as they do with
+`run --variants`. Press **Enter** to run with the current choices, or **Esc**
+to cancel. An empty selection uses the configured defaults.
+
+Output combines recent lines from all unmuted processes and prefixes each line
+with its process name. Muting hides that process's lines from the combined view
+while its individual watch stays available. Use the arrow keys or **Page Up**
+and **Page Down** to scroll, **End** to resume following the newest output, and
+**Esc** to return from a watch or definition to Status.
 
 ## Asyncio API
 
