@@ -1,13 +1,18 @@
 import asyncio
+from contextlib import asynccontextmanager, suppress
 import io
 from pathlib import Path
+import shutil
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+from concert_launcher.inspection import _tail_follow_command
 from concert_launcher.launcher import Launcher
 from concert_launcher.main import _run_process
 from concert_launcher.output import ConsoleReporter
+from concert_launcher.remote import watch_process
 
 
 class InspectionWatchTests(unittest.TestCase):
@@ -22,6 +27,115 @@ class InspectionWatchTests(unittest.TestCase):
         self.assertIn("tail --help", source)
         self.assertIn("tail -f -s 0.1 -n {lines} {path}", source)
         self.assertIn("tail -f -n {lines} {path}", source)
+
+
+@unittest.skipUnless(shutil.which("tail"), "requires tail")
+class LogRotationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.log = Path(directory.name) / "controller's output.stdout"
+        self.rotated = self.log.with_suffix(".stdout.1")
+
+    @asynccontextmanager
+    async def follow(self, num_lines="+1"):
+        lines = asyncio.Queue()
+        task = asyncio.create_task(watch_process(
+            None, _tail_follow_command(str(self.log), num_lines), lines.put,
+        ))
+        try:
+            yield lines
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    async def assert_next(self, events, expected):
+        self.assertEqual(await asyncio.wait_for(events.get(), timeout=5), expected)
+
+    async def test_open_watch_follows_the_renamed_file(self):
+        with self.log.open("a", buffering=1) as writer:
+            writer.write("before rotation\n")
+            async with self.follow() as lines:
+                await self.assert_next(lines, "before rotation\n")
+                self.log.rename(self.rotated)
+                self.log.write_text("replacement file\n")
+                writer.write("existing writer after rename\n")
+                await self.assert_next(lines, "existing writer after rename\n")
+
+    async def test_open_watch_continues_after_copytruncate(self):
+        self.log.write_text("a long line written before copytruncate\n")
+        async with self.follow() as lines:
+            await self.assert_next(lines, "a long line written before copytruncate\n")
+            shutil.copyfile(self.log, self.rotated)
+            # Keep the new contents shorter so tail can observe the truncation.
+            self.log.write_text("after\n")
+            await self.assert_next(lines, "after\n")
+
+    async def test_reusing_an_old_line_number_skips_earlier_lines_after_rotation(self):
+        self.log.write_text("one\ntwo\nthree\n")
+        async with self.follow() as lines:
+            for line in ("one\n", "two\n", "three\n"):
+                await self.assert_next(lines, line)
+
+        self.log.rename(self.rotated)
+        self.log.write_text("first\nsecond\nthird\nfourth\n")
+        async with self.follow("+4") as lines:
+            await self.assert_next(lines, "fourth\n")
+            with self.log.open("a") as writer:
+                writer.write("fresh after reconnect\n")
+            await self.assert_next(lines, "fresh after reconnect\n")
+
+    async def test_watch_reports_history_boundary_before_replaying_lines(self):
+        self.log.write_text("first\nsecond\n")
+        name = "controller's output"
+        launcher = Launcher({
+            "context": {"session": "concert", "logs_dir": str(self.log.parent)},
+            name: {"cmd": "echo hello"},
+        })
+        self.addAsyncCleanup(launcher.close)
+        events = asyncio.Queue()
+
+        with mock.patch("concert_launcher.process.ensure_resources"), \
+                mock.patch("concert_launcher.inspection.tmux.list_windows", return_value={}):
+            task = asyncio.create_task(launcher.watch(
+                name,
+                printer_coro_factory=lambda _: events.put,
+                on_history=lambda process, count: events.put_nowait((process, count)),
+            ))
+            try:
+                await self.assert_next(events, (name, 2))
+                await self.assert_next(events, "first\n")
+                await self.assert_next(events, "second\n")
+            finally:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
+
+    async def test_history_callback_can_choose_the_tail_position(self):
+        self.log.write_text("first\nsecond\nthird\n")
+        name = "controller's output"
+        launcher = Launcher({
+            "context": {"session": "concert", "logs_dir": str(self.log.parent)},
+            name: {"cmd": "echo hello"},
+        })
+        self.addAsyncCleanup(launcher.close)
+        events = asyncio.Queue()
+
+        with mock.patch("concert_launcher.process.ensure_resources"), \
+                mock.patch("concert_launcher.inspection.tmux.list_windows", return_value={}):
+            task = asyncio.create_task(launcher.watch(
+                name,
+                printer_coro_factory=lambda _: events.put,
+                on_history=lambda process, count: "+{}".format(count),  # last line only
+            ))
+            try:
+                await self.assert_next(events, "third\n")
+            finally:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
 
 
 class RunWatchTests(unittest.IsolatedAsyncioTestCase):

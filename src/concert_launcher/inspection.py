@@ -36,6 +36,15 @@ def _tail_follow_command(path, num_lines):
     ).format(path=output_path, lines=tail_position)
 
 
+async def output_line_count(connection, path):
+    """Return the number of complete lines currently in an append-only log."""
+    _, count, _ = await remote.run_cmd(
+        connection,
+        "if [ -f {0} ]; then wc -l < {0}; else echo 0; fi".format(shlex.quote(path)),
+    )
+    return int(count)
+
+
 async def status(
     launcher,
     process=None,
@@ -234,8 +243,14 @@ async def watch(
     process=None,
     printer_coro_factory=None,
     num_lines="+1",
+    on_history=None,
 ):
-    """Follow output files for one or all configured processes."""
+    """Follow output files, optionally reporting each log's initial line count.
+
+    ``on_history(name, line_count)`` is called before tailing each log. It may
+    return a tail position (e.g. ``"+N"``) for that log in place of
+    ``num_lines``: computed from the same count, it cannot be shifted by lines
+    appended meanwhile."""
     names = [process] if process is not None else [
         name for name in launcher.cfg if name != "context"
     ]
@@ -248,21 +263,25 @@ async def watch(
     tasks = []
     for name in names:
         config = launcher.process(name, level=0)
+        path = "{}/{}.stdout".format(config.logs_dir, name)
         try:
             await config.connect(announce=False)
             windows = await tmux.list_windows(config.ssh, config.session, config.logs_dir)
             info = windows.get(name)
             if info is not None:
                 tmux.require_managed_window(config.session, name, info)
+            position = num_lines
+            if on_history is not None:
+                chosen = on_history(name, await output_line_count(config.ssh, path))
+                if chosen is not None:
+                    position = chosen
         except RemoteConnectionError as exc:
             await launcher.connection_manager.invalidate(exc.machine)
             raise
 
         # Each process gets one independent follow stream. Quoting keeps
         # process names and caller-provided tail positions shell-safe.
-        command = _tail_follow_command(
-            "{}/{}.stdout".format(config.logs_dir, name), num_lines
-        )
+        command = _tail_follow_command(path, position)
         tasks.append(
             remote.watch_process(
                 config.ssh,

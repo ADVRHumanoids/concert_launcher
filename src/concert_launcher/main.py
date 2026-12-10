@@ -6,12 +6,11 @@ from datetime import datetime
 import io
 import logging
 import os
-import shlex
 import shutil
 import sys
 import time
 
-from . import monitoring_session, remote
+from . import monitoring_session
 from .cli import (
     build_parser,
     default_config_path,
@@ -19,6 +18,7 @@ from .cli import (
 )
 from .config_source import load_config_source
 from .errors import LauncherError, RemoteConnectionError
+from .inspection import output_line_count
 from .launcher import Launcher
 from .output import ConsoleReporter, cli_color_enabled
 
@@ -107,14 +107,10 @@ async def _run_process(launcher, args, params, variants):
         if next_line is None:
             config = launcher.process(process)
             connection = await launcher.connection_manager.get(config.machine)
-            path = shlex.quote("{}/{}.stdout".format(config.logs_dir, process))
-            _, line_count, _ = await remote.run_cmd(
-                connection,
-                "if [ -f {0} ]; then wc -l < {0}; else echo 0; fi".format(path),
-            )
+            path = "{}/{}.stdout".format(config.logs_dir, process)
             # The wrapper appends across launches. Capture the boundary before
             # spawn so tail can catch up even if the first lines arrive quickly.
-            next_line = int(line_count) + 1
+            next_line = await output_line_count(connection, path) + 1
         watch_task = asyncio.ensure_future(
             launcher.watch(
                 process, printer_coro_factory=watch_printer,

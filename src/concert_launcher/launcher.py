@@ -115,10 +115,15 @@ class Launcher:
         process=None,
         printer_coro_factory=None,
         num_lines="+1",
+        on_history=None,
     ):
+        """Stream output and optionally call on_history(name, line_count) before tailing
+        (it may return the tail position to use, see inspection.watch)."""
         kwargs = {"num_lines": num_lines}
         if printer_coro_factory is not None:
             kwargs["printer_coro_factory"] = printer_coro_factory
+        if on_history is not None:
+            kwargs["on_history"] = on_history
         return await watch(self, process=process, **kwargs)
 
     async def watch_with_recovery(
