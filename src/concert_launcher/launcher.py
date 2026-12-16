@@ -10,6 +10,7 @@ from .connections import ConnectionManager
 from .errors import ConfigurationError, RemoteConnectionError
 from .inspection import default_get_printer, pstree, status, wait_process, watch
 from .lifecycle import execute_process, kill
+from .start import find_blockers
 from .output import ConsoleReporter
 from .process import ConfigParser
 
@@ -47,14 +48,28 @@ class Launcher:
         params=None,
         variants=None,
         notify_event=None,
+        force=False,
     ):
+        """Start ``process`` and its dependencies.
+
+        Raises ResourceConflictError when another process holds a resource
+        the start needs; ``force=True`` starts anyway.
+        """
         return await execute_process(
             self,
             process,
             params=params,
             variants=variants,
             notify_event=notify_event,
+            force=force,
         )
+
+    async def blockers(self, process, states=None):
+        """Why ``process`` cannot start now: a list of dicts with
+        ``resource``, ``holder``, ``holder_state`` and ``via``; empty when it
+        can. ``states`` (name -> launcher state) avoids querying the machines.
+        """
+        return await find_blockers(self, process, states=states)
 
     async def execute_with_recovery(
         self,
@@ -64,6 +79,7 @@ class Launcher:
         notify_event=None,
         retries=1,
         retry_delay=1.0,
+        force=False,
     ):
         """Execute and reconnect automatically after retryable SSH failures."""
         attempt = 0
@@ -74,6 +90,7 @@ class Launcher:
                     params=params,
                     variants=variants,
                     notify_event=notify_event,
+                    force=force,
                 )
             except RemoteConnectionError as exc:
                 if attempt >= retries:

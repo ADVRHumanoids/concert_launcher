@@ -79,6 +79,10 @@ def build_parser(config_path=None):
     run.add_argument("--variants", "-v", nargs="+")
     run.add_argument("--monitor", "-m", action="store_true")
     run.add_argument(
+        "--force", "-f", action="store_true",
+        help="start even if another process holds a resource it needs",
+    )
+    run.add_argument(
         "--ssh-retries",
         type=int,
         default=0,

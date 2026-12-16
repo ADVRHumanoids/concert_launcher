@@ -9,9 +9,15 @@ import asyncio
 import logging
 import time
 
-from . import remote, tmux
+from . import conflicts, remote, tmux
+from .inspection import status
 from .markers import held_marker
-from .errors import ConfigurationError, ProcessError, RemoteConnectionError
+from .errors import (
+    ConfigurationError,
+    ProcessError,
+    RemoteConnectionError,
+    ResourceConflictError,
+)
 from .operations import TaskRegistry
 
 logger = logging.getLogger(__name__)
@@ -23,11 +29,23 @@ async def execute_process(
     params=None,
     variants=None,
     notify_event=None,
+    force=False,
 ):
-    """Execute the requested graph root exactly once per dependency node."""
+    """Execute the requested graph root exactly once per dependency node.
+
+    Raises ResourceConflictError, before starting anything, when a process the
+    start would launch needs a resource another process holds; ``force``
+    starts anyway, and both then use the resource.
+    """
     registry = TaskRegistry()
     params = params or {}
     variants = variants or []
+
+    conflicts.validate(launcher.cfg, process)
+    if not force:
+        found = await find_blockers(launcher, process)
+        if found:
+            raise ResourceConflictError(process, found)
 
     # Recursive scheduling builds the dependency graph lazily. ``stack`` finds
     # cycles, while TaskRegistry merges paths which reach the same dependency.
@@ -55,6 +73,25 @@ async def execute_process(
         # Never leave a failed transport available for the next API call.
         await launcher.connection_manager.invalidate(exc.machine)
         raise
+
+
+async def find_blockers(launcher, process, states=None):
+    """Why ``process`` cannot start now (see conflicts.blockers).
+
+    Without ``states``, queries the processes involved; a process using no
+    resource, with dependencies using none, needs no query.
+    """
+    if states is None:
+        related = conflicts.related(launcher.cfg, process)
+        if not any(conflicts.resources_of(launcher.cfg, name) for name in related):
+            return []
+        by_session = await status(launcher, process=related, raise_on_unavailable=False)
+        states = {
+            name: entry["state"]
+            for entries in by_session.values()
+            for name, entry in entries.items()
+        }
+    return conflicts.blockers(launcher.cfg, states, process)
 
 
 async def _execute_one(

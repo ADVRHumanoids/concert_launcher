@@ -17,7 +17,7 @@ from .cli import (
     parse_assignments,
 )
 from .config_source import is_remote_config, load_config_source
-from .errors import LauncherError, RemoteConnectionError
+from .errors import LauncherError, RemoteConnectionError, ResourceConflictError
 from .inspection import output_line_count
 from .launcher import Launcher
 from .output import ConsoleReporter, cli_color_enabled
@@ -118,7 +118,7 @@ async def _run_process(launcher, args, params, variants):
             )
         )
 
-    options = {"params": params, "variants": variants}
+    options = {"params": params, "variants": variants, "force": getattr(args, "force", False)}
     if watch:
         options["notify_event"] = watch_startup
     try:
@@ -247,6 +247,10 @@ def main(argv=None):
             "from the asyncio API.",
             file=sys.stderr,
         )
+        return 2
+    except ResourceConflictError as exc:
+        print("concert_launcher: {}".format(exc), file=sys.stderr)
+        print("Stop the holder, or run with --force to start anyway.", file=sys.stderr)
         return 2
     except LauncherError as exc:
         print("concert_launcher: {}".format(exc), file=sys.stderr)

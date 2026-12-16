@@ -6,6 +6,7 @@ from .errors import (
     LauncherError,
     ProcessError,
     RemoteConnectionError,
+    ResourceConflictError,
 )
 from .launcher import Launcher
 
@@ -16,4 +17,5 @@ __all__ = (
     "CommandError",
     "RemoteConnectionError",
     "ProcessError",
+    "ResourceConflictError",
 )

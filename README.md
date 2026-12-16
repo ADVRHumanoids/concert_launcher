@@ -7,6 +7,7 @@ alive after the launching shell or SSH connection exits.
 ## Highlights
 
 - YAML process graphs with dependencies, parameters, and variants
+- Exclusive resources: processes which must not run together refuse to start
 - Local, SSH, and Docker execution
 - Start, stop, status, process-tree, and output-watch commands
 - Readable terminal progress and aligned status tables
@@ -92,6 +93,45 @@ The CLI caches remote YAML for 60 seconds under
 be used while the config server is offline. After expiry the CLI must fetch
 the file successfully. `--refresh-config` evicts the selected remote entry and
 fetches it immediately. Local files are read on every invocation.
+
+### Resources
+
+Processes which must not run at the same time, such as two controllers of the
+same arm, list a resource they use. A resource is held by at most one running
+process:
+
+```yaml
+context:
+  session: robot
+  resources:              # optional: descriptions, for user interfaces
+    arm_control: Sends commands to the arm joints
+
+controller:
+  cmd: controller --mode position
+  depends: [robot_state]
+  resources: [arm_control]
+
+teleop:
+  cmd: teleop_arm
+  resources: [arm_control]
+```
+
+`run` refuses to start a process when another one holds a resource that the
+process, or any dependency the run would start, needs:
+
+```text
+concert_launcher: cannot start controller: arm_control is held by teleop
+Stop the holder, or run with --force to start anyway.
+```
+
+A process holds its resources unless it is stopped or dead: starting,
+stopping, and unreachable processes count as holders, since they may still
+drive the hardware. `--force` (`force=True` in the API) skips the check and
+stops nothing; both processes then use the resource. One-shot processes are
+checked before they run. A process and one of its dependencies cannot use the
+same resource: starting it fails as a configuration error, even with
+`--force`. `Launcher.blockers(process)` returns what blocks a start without
+starting anything.
 
 ## CLI
 

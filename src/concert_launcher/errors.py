@@ -49,3 +49,17 @@ class RemoteConnectionError(LauncherError):
 
 class ProcessError(LauncherError):
     """A managed process could not be started, stopped, or inspected."""
+
+
+class ResourceConflictError(LauncherError):
+    """A start was refused because another process holds a resource it needs.
+
+    ``blockers`` lists them as dicts with ``resource``, ``holder``,
+    ``holder_state`` and ``via`` (see ``conflicts.blockers``).
+    """
+
+    def __init__(self, process, blockers):
+        from .conflicts import describe
+        self.process = process
+        self.blockers = blockers
+        super().__init__("cannot start {}: {}".format(process, describe(blockers)))
