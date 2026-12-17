@@ -7,7 +7,7 @@ from unittest import mock
 
 from concert_launcher import markers, tmux
 
-ROW = "\t".join(["robot", "proc", "@1", "42", "0", "exit=", "managed=1", "cmd"])
+ROW = "\t".join(["robot", "proc", "@1", "42", "0", "exit=", "sig=", "managed=1", "cmd"])
 
 
 def listing(*marker_lines):

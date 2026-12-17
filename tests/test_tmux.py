@@ -31,7 +31,7 @@ class TmuxTests(unittest.TestCase):
             commands.append(command)
             if command.startswith("tmux list-w"):
                 return batched(
-                    "robot\tprocess\t@1\t123\t1\texit=17\tmanaged=1\t"
+                    "robot\tprocess\t@1\t123\t1\texit=17\tsig=\tmanaged=1\t"
                     "/tmp/concert_launcher_wrapper.bash process cmd"
                 )
             if command.startswith("test -f"):
@@ -47,6 +47,7 @@ class TmuxTests(unittest.TestCase):
 
             self.assertIn("#{session_name}", commands[0])
             self.assertIn("exit=#{pane_dead_status}", commands[0])
+            self.assertIn("sig=#{pane_dead_signal}", commands[0])
             self.assertIn("managed=#{@concert_launcher_managed}", commands[0])
             self.assertIn("#{pane_start_command}", commands[0])
             self.assertEqual(result["process"]["id"], "@1")
@@ -58,6 +59,76 @@ class TmuxTests(unittest.TestCase):
 
         self.run_async(scenario())
 
+    def _listing_with_dead_rows(self, rows):
+        """list_windows over successive tmux listings; returns result, commands."""
+        commands = []
+        rows = list(rows)
+        original_run_cmd = tmux.run_cmd
+
+        async def fake_run_cmd(connection, command, throw_on_failure=False):
+            del connection, throw_on_failure
+            commands.append(command)
+            if command.startswith("tmux list-w"):
+                row = rows.pop(0) if len(rows) > 1 else rows[0]
+                return batched(
+                    "robot\tprocess\t@1\t123\t1\t{}\tmanaged=1\t"
+                    "/tmp/concert_launcher_wrapper.bash process cmd".format(row)
+                )
+            return 0, "", ""
+
+        async def scenario():
+            tmux.run_cmd = fake_run_cmd
+            try:
+                return await tmux.list_windows(None, "robot")
+            finally:
+                tmux.run_cmd = original_run_cmd
+
+        tmux._nudged_panes.clear()
+        return self.run_async(scenario()), commands
+
+    def test_dead_window_without_status_asks_tmux_to_reap_it(self):
+        # tmux missed the exit: no status until it is sent SIGCHLD
+        result, commands = self._listing_with_dead_rows(
+            ["exit=\tsig=", "exit=0\tsig="])
+        nudges = [c for c in commands if c.startswith("kill -CHLD")]
+        self.assertEqual(nudges, ["kill -CHLD $(tmux display -p -t robot '#{pid}')"])
+        self.assertEqual(sum(c.startswith("tmux list-w") for c in commands), 2)
+        self.assertEqual(result["process"]["exitstatus"], 0)
+
+    def test_status_that_stays_empty_is_retried_only_once(self):
+        result, commands = self._listing_with_dead_rows(["exit=\tsig="])
+        self.assertEqual(sum(c.startswith("kill -CHLD") for c in commands), 1)
+        self.assertEqual(sum(c.startswith("tmux list-w") for c in commands), 2)
+        self.assertIsNone(result["process"]["exitstatus"])
+
+    def test_window_is_nudged_once_not_on_every_poll(self):
+        result, commands = self._listing_with_dead_rows(["exit=\tsig="])
+        original_run_cmd = tmux.run_cmd
+        later = []
+
+        async def fake_run_cmd(connection, command, throw_on_failure=False):
+            later.append(command)
+            return batched(
+                "robot\tprocess\t@1\t123\t1\texit=\tsig=\tmanaged=1\t"
+                "/tmp/concert_launcher_wrapper.bash process cmd"
+            )
+
+        async def scenario():
+            tmux.run_cmd = fake_run_cmd
+            try:
+                return await tmux.list_windows(None, "robot")
+            finally:
+                tmux.run_cmd = original_run_cmd
+
+        self.run_async(scenario())
+        self.assertFalse(any(c.startswith("kill -CHLD") for c in later))
+        self.assertEqual(len(later), 1)
+
+    def test_window_killed_by_signal_is_not_retried(self):
+        result, commands = self._listing_with_dead_rows(["exit=\tsig=9"])
+        self.assertFalse(any(c.startswith("kill -CHLD") for c in commands))
+        self.assertIsNone(result["process"]["exitstatus"])
+
     def test_list_windows_keeps_empty_live_exit_status_column(self):
         original_run_cmd = tmux.run_cmd
 
@@ -65,7 +136,7 @@ class TmuxTests(unittest.TestCase):
             del connection, throw_on_failure
             if command.startswith("tmux list-w"):
                 return batched(
-                    "robot\tprocess\t@1\t123\t0\texit=\tmanaged=1\t"
+                    "robot\tprocess\t@1\t123\t0\texit=\tsig=\tmanaged=1\t"
                     "/tmp/concert_launcher_wrapper.bash process cmd"
                 )
             if command.startswith("test -f"):
@@ -91,7 +162,7 @@ class TmuxTests(unittest.TestCase):
             del connection, throw_on_failure
             if command.startswith("tmux list-w"):
                 return batched(
-                    "robot\tprocess\t@1\t123\t0\texit=\tmanaged=\t"
+                    "robot\tprocess\t@1\t123\t0\texit=\tsig=\tmanaged=\t"
                     "/tmp/concert_launcher_wrapper.bash process cmd"
                 )
             if command.startswith("test -f"):
@@ -119,9 +190,9 @@ class TmuxTests(unittest.TestCase):
             commands.append(command)
             if command.startswith("tmux list-w"):
                 return batched(
-                    "robot\tmanaged\t@1\t123\t0\texit=\tmanaged=1\t"
+                    "robot\tmanaged\t@1\t123\t0\texit=\tsig=\tmanaged=1\t"
                     "/tmp/concert_launcher_wrapper.bash managed cmd\n"
-                    "robot\tforeign;touch /tmp/pwned\t@2\t124\t0\texit=\t"
+                    "robot\tforeign;touch /tmp/pwned\t@2\t124\t0\texit=\tsig=\t"
                     "managed=\tsleep 1000"
                 )
             if command.startswith("test -f"):
@@ -152,9 +223,9 @@ class TmuxTests(unittest.TestCase):
             del connection, throw_on_failure
             if command.startswith("tmux list-w"):
                 return batched(
-                    "robot\tprocess\t@1\t123\t0\texit=\tmanaged=1\t"
+                    "robot\tprocess\t@1\t123\t0\texit=\tsig=\tmanaged=1\t"
                     "/tmp/concert_launcher_wrapper.bash process cmd\n"
-                    "robot\tprocess\t@2\t124\t0\texit=\tmanaged=\tsleep 1000"
+                    "robot\tprocess\t@2\t124\t0\texit=\tsig=\tmanaged=\tsleep 1000"
                 )
             if command.startswith("test -f"):
                 return 1, "", ""
@@ -185,7 +256,7 @@ class TmuxTests(unittest.TestCase):
             commands.append(command)
             if command.startswith("tmux list-w"):
                 return batched(
-                    "robot\tprocess\t@9\t321\t0\texit=\tmanaged=\tsleep 1000"
+                    "robot\tprocess\t@9\t321\t0\texit=\tsig=\tmanaged=\tsleep 1000"
                 )
             return 0, "", ""
 
@@ -211,7 +282,7 @@ class TmuxTests(unittest.TestCase):
             commands.append(command)
             if command.startswith("tmux list-w"):
                 return batched(
-                    "robot\tforeign\t@1\t123\t0\texit=\tmanaged=\tsleep 1000"
+                    "robot\tforeign\t@1\t123\t0\texit=\tsig=\tmanaged=\tsleep 1000"
                 )
             return 0, "", ""
 

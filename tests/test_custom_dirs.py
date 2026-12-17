@@ -36,7 +36,7 @@ class CustomDirectoryTests(unittest.TestCase):
     def test_markers_are_read_from_the_logs_dir_in_one_command(self):
         commands = []
         row = "\t".join([
-            "robot", "proc", "@1", "42", "0", "exit=", "managed=1", "cmd",
+            "robot", "proc", "@1", "42", "0", "exit=", "sig=", "managed=1", "cmd",
         ])
 
         async def run_cmd(connection, command, **kwargs):
@@ -72,7 +72,7 @@ class CustomDirectoryTests(unittest.TestCase):
     def test_legacy_wrapper_is_recognized_in_any_scripts_dir(self):
         async def run_cmd(connection, command, **kwargs):
             row = "\t".join([
-                "robot", "proc", "@1", "42", "0", "exit=", "managed=",
+                "robot", "proc", "@1", "42", "0", "exit=", "sig=", "managed=",
                 "/opt/scripts/concert_launcher_wrapper.bash proc 'cmd'",
             ])
             return 0, row + "\n__concert_launcher_rc__=0\n", ""

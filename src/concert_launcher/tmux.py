@@ -21,8 +21,12 @@ MANAGED_OPTION = "@concert_launcher_managed"
 WRAPPER_PATH = "/tmp/concert_launcher_wrapper.bash"
 WRAPPER_NAME = "concert_launcher_wrapper.bash"
 
+# (window id, pane pid) of dead windows already given a SIGCHLD nudge (see
+# list_windows): one nudge per window, not one per status poll
+_nudged_panes = set()
 
-async def list_windows(connection, session, logs_dir="/tmp"):
+
+async def list_windows(connection, session, logs_dir="/tmp", _nudged=False):
     """Return tmux windows keyed by name with ownership and lifecycle state."""
     # Request every field in one tab-delimited command. Tabs preserve an empty
     # live exit-status column, unlike ordinary whitespace splitting.
@@ -30,7 +34,7 @@ async def list_windows(connection, session, logs_dir="/tmp"):
         "tmux list-w -t {} -F "
         "'#{{session_name}}\t#{{window_name}}\t#{{window_id}}\t"
         "#{{pane_pid}}\t#{{pane_dead}}\texit=#{{pane_dead_status}}\t"
-        "managed=#{{{}}}\t#{{pane_start_command}}'"
+        "sig=#{{pane_dead_signal}}\tmanaged=#{{{}}}\t#{{pane_start_command}}'"
     ).format(shlex.quote(session), MANAGED_OPTION)
 
     # Everything is fetched with ONE remote command, i.e. one SSH channel per
@@ -59,13 +63,15 @@ async def list_windows(connection, session, logs_dir="/tmp"):
     stdout = rows
 
     result = {}
+    missed_exit = []
     for line in stdout.splitlines():
         # Limit splitting so a start command containing tabs remains one field.
-        tokens = [token.strip() for token in line.split("\t", 7)]
+        tokens = [token.strip() for token in line.split("\t", 8)]
         if (
-            len(tokens) != 8
+            len(tokens) != 9
             or not tokens[5].startswith("exit=")
-            or not tokens[6].startswith("managed=")
+            or not tokens[6].startswith("sig=")
+            or not tokens[7].startswith("managed=")
         ):
             logger.warning("ignoring unexpected tmux row: %r", line)
             continue
@@ -77,6 +83,7 @@ async def list_windows(connection, session, logs_dir="/tmp"):
             pid,
             dead,
             exit_field,
+            signal_field,
             managed_field,
             start_command,
         ) = tokens
@@ -93,6 +100,11 @@ async def list_windows(connection, session, logs_dir="/tmp"):
         legacy_managed = start_command.split(" ", 1)[0].endswith("/" + WRAPPER_NAME) \
             and start_command.startswith("/")
         managed = tagged or legacy_managed
+        # dead with neither an exit status nor a signal: tmux has not reaped
+        # the pane's process yet (see below)
+        if managed and is_dead and not dead_status and not signal_field[len("sig="):] \
+                and (window_id, pid) not in _nudged_panes:
+            missed_exit.append((window_id, pid))
         run_pending = False
         kill_pending = False
         if managed:
@@ -134,6 +146,22 @@ async def list_windows(connection, session, logs_dir="/tmp"):
             }
         else:
             result[window] = entry
+
+    # tmux records a pane's exit status when it reaps the process on SIGCHLD.
+    # It has been seen to miss that signal, leaving the process a zombie and
+    # the window dead with no status, which would read as DEAD whatever the
+    # real exit code. Sending the server SIGCHLD makes it reap and record it;
+    # list once more, and only once, so a status that stays empty cannot loop.
+    if missed_exit and not _nudged:
+        _nudged_panes.update(missed_exit)
+        logger.warning("tmux session %s has a dead window with no exit status: "
+                       "asking the tmux server to reap it", session)
+        await run_cmd(
+            connection,
+            "kill -CHLD $(tmux display -p -t {} '#{{pid}}')".format(shlex.quote(session)),
+            throw_on_failure=False,
+        )
+        return await list_windows(connection, session, logs_dir, _nudged=True)
     return result
 
 
